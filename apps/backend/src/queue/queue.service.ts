@@ -118,7 +118,7 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
   private async connect() {
     if (this.connection) return;
     const url = this.getRabbitUrl();
-    this.logger.log(`Connecting to RabbitMQ at ${url}`);
+    this.logger.log('Connecting to RabbitMQ');
     this.connection = await amqplib.connect(url);
     this.channel = await this.connection.createChannel();
     await this.channel.assertExchange(this.exchange, 'topic', { durable: true });

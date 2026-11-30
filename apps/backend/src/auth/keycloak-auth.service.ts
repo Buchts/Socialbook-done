@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import * as http from 'http';
 import * as https from 'https';
 import type { IncomingHttpHeaders } from 'http';
 
@@ -68,7 +69,8 @@ export class KeycloakAuthService {
   ) {
     return new Promise<{ status: number; body: string; headers: IncomingHttpHeaders }>(
       (resolve, reject) => {
-        const req = https.request(
+        const transport = url.protocol === 'http:' ? http : https;
+        const req = transport.request(
           url,
           { method, headers },
           (res) => {
