@@ -14,7 +14,7 @@ async function bootstrap() {
     'notifications',
   );
 
-  await app.listen(getPort(), '0.0.0.0');
+  await app.listen(getPort(), process.env.BIND_HOST || '0.0.0.0');
 }
 
 bootstrap();
