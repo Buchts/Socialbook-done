@@ -236,6 +236,10 @@ describe('Socialbook HTTP endpoints', () => {
           return {
             payload: {
               sub: 'alice-id',
+              typ: 'Bearer',
+              azp: 'socialbook',
+              iat: 1700000000,
+              exp: 1700003600,
               preferred_username: 'alice',
               realm_access: {
                 roles: ['user'],
@@ -248,6 +252,10 @@ describe('Socialbook HTTP endpoints', () => {
           return {
             payload: {
               sub: 'unknown-id',
+              typ: 'Bearer',
+              azp: 'socialbook',
+              iat: 1700000000,
+              exp: 1700003600,
               realm_access: {
                 roles: ['user'],
               },

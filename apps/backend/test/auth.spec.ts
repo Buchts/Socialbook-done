@@ -44,7 +44,7 @@ describe('Authentication and authorization', () => {
     process.env.KEYCLOAK_URL = 'http://localhost:8081';
     process.env.KEYCLOAK_REALM = 'Userenter';
     process.env.KEYCLOAK_PUBLIC_CLIENT_ID = 'socialbook';
-    delete process.env.KEYCLOAK_AUDIENCE;
+    process.env.KEYCLOAK_AUDIENCE = 'socialbook-api';
 
     (jwtVerify as unknown as jest.Mock).mockReset();
     (createRemoteJWKSet as unknown as jest.Mock)
@@ -173,6 +173,10 @@ describe('Authentication and authorization', () => {
     it('attaches the verified payload to the request', async () => {
       const payload = {
         sub: 'synthetic-user-id',
+        typ: 'Bearer',
+        azp: 'socialbook',
+        iat: 1700000000,
+        exp: 1700003600,
         preferred_username: 'alice',
       };
 
@@ -194,7 +198,15 @@ describe('Authentication and authorization', () => {
       process.env.KEYCLOAK_AUDIENCE = 'socialbook-api';
 
       (jwtVerify as unknown as jest.Mock)
-        .mockResolvedValue({ payload: { sub: 'alice' } });
+        .mockResolvedValue({
+          payload: {
+            sub: 'alice',
+            typ: 'Bearer',
+            azp: 'socialbook',
+            iat: 1700000000,
+            exp: 1700003600,
+          },
+        });
 
       await new KeycloakAuthGuard().canActivate(
         makeContext({
@@ -208,6 +220,8 @@ describe('Authentication and authorization', () => {
         {
           issuer: 'http://localhost:8081/realms/Userenter',
           audience: 'socialbook-api',
+          algorithms: ['RS256'],
+          requiredClaims: ['sub', 'exp', 'iat', 'typ', 'azp'],
         },
       );
     });

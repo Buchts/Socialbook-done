@@ -8,6 +8,7 @@ env:
   MONGODB_URI: mongodb://mongo-vm.example.internal:27017/users
   KEYCLOAK_URL: https://keycloak.example.com
   KEYCLOAK_REALM: Userenter
+  KEYCLOAK_AUDIENCE: socialbook-api
   KEYCLOAK_ADMIN_CLIENT_ID: socialbook-admin
   KEYCLOAK_ADMIN_CLIENT_SECRET: CHANGE_ME
   KEYCLOAK_PUBLIC_CLIENT_ID: socialbook
