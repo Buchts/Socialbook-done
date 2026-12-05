@@ -51,49 +51,6 @@ Self-registration is handled by Keycloak.
 Mandatory age collection has been removed in accordance
 with the architecture's data-minimization policy.
 
-Newly registered users inherit the user realm role through
-the default-roles-userenter composite role.
-
-Self-registration is handled by Keycloak.
-Mandatory age collection has been removed in accordance
-with the architecture's data-minimization policy.
-
-## Administrative client
-
-- Client ID: socialbook-admin
-- Client authentication: enabled
-- Service accounts: enabled
-- Standard flow: disabled
-- Implicit flow: disabled
-- Direct access grants: disabled
-- Authentication method: client credentials
-
-The Users service requires KEYCLOAK_ADMIN_CLIENT_ID and
-KEYCLOAK_ADMIN_CLIENT_SECRET.
-
-Secrets must be supplied through local ignored environment
-files or Kubernetes Secrets, never committed to Git.
-
-Administrative password fallback is not supported.
-Service-account authentication and user lookup have been
-verified against the local Keycloak instance.
-
-## Authentication flow
-
-The React frontend uses the Keycloak JavaScript adapter
-with OIDC authorization code flow and PKCE S256.
-
-Login, registration and logout are handled by Keycloak.
-Access tokens are maintained in memory and refreshed
-before authenticated API requests.
-
-The legacy /api/login and /api/signup endpoints and
-their corresponding proxy routes have been removed.
-
-Backend services validate JWT signatures using Keycloak
-JWKS, enforce RS256, issuer, audience, required claims,
-token type and authorized party, and reject invalid tokens.
-
 ## Administrative client
 
 - Client ID: socialbook-admin
@@ -142,22 +99,6 @@ token type and authorized party, and reject invalid tokens.
 Credentials and tokens must never be committed to Git.
 Local HTTP is permitted for development only.
 Deployed communications must follow the strict TLS policy.
-
-## Verification evidence
-
-- Backend build: passed
-- Frontend build: passed
-- Backend test suites: 13 passed
-- Backend tests: 289 passed, 0 failed, 9 TODO
-- Statement coverage: 73.35%
-- Branch coverage: 69.06%
-- Function coverage: 76.47%
-- Line coverage: 74.14%
-- JWT guard coverage: 100%
-- Administrative authentication tests: 9 passed
-- Legacy login endpoint: HTTP 404
-- Legacy signup endpoint: HTTP 404
-- Ingress Helm lint and template rendering: passed
 
 ## Verification evidence
 
