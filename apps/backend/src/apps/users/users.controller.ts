@@ -13,15 +13,12 @@ import {
 } from '@nestjs/common';
 import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
 import { KeycloakAdminService } from '../../auth/keycloak-admin.service';
-import { KeycloakAuthService } from '../../auth/keycloak-auth.service';
 import { Roles } from '../../auth/roles.decorator';
 import { RolesGuard } from '../../auth/roles.guard';
 import { ProfilesService } from '../../profiles/profiles.service';
 import {
   AdminUserStatusDto,
-  LoginDto,
   ProfileImageDto,
-  SignupDto,
 } from '../../dto/app.dto';
 
 const ADMIN_ROLE = 'admin';
@@ -34,43 +31,8 @@ type AuthRequest = {
 export class UsersController {
   constructor(
     private readonly keycloakAdminService: KeycloakAdminService,
-    private readonly keycloakAuthService: KeycloakAuthService,
     private readonly profilesService: ProfilesService,
   ) {}
-
-  @Post('signup')
-  async signup(@Body() body: SignupDto) {
-    const { username, password, firstName, lastName, age, email } = body || {};
-    if (!username || !password || !firstName || !lastName || !age || !email) {
-      throw new HttpException({ error: 'Missing required fields' }, HttpStatus.BAD_REQUEST);
-    }
-
-    try {
-      await this.keycloakAdminService.createUser(body);
-      return { ok: true };
-    } catch (err) {
-      const status = (err as any)?.status || HttpStatus.BAD_GATEWAY;
-      const message = (err as Error)?.message || 'Failed to create user';
-      throw new HttpException({ error: message }, status);
-    }
-  }
-
-  @Post('login')
-  async login(@Body() body: LoginDto) {
-    const { username, password } = body || {};
-    if (!username || !password) {
-      throw new HttpException({ error: 'Missing required fields' }, HttpStatus.BAD_REQUEST);
-    }
-
-    try {
-      const token = await this.keycloakAuthService.loginWithPassword(username, password);
-      return token;
-    } catch (err) {
-      const status = (err as any)?.status || HttpStatus.BAD_GATEWAY;
-      const message = (err as Error)?.message || 'Login failed';
-      throw new HttpException({ error: message }, status);
-    }
-  }
 
   @Get('profile/:username')
   async profile(@Param('username') username: string) {

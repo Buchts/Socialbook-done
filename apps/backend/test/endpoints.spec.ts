@@ -38,9 +38,6 @@ import { RolesGuard }
 import { KeycloakAdminService }
   from '../src/auth/keycloak-admin.service';
 
-import { KeycloakAuthService }
-  from '../src/auth/keycloak-auth.service';
-
 import { ProfilesService }
   from '../src/profiles/profiles.service';
 
@@ -75,7 +72,6 @@ const USER_TOKEN = 'Bearer test-user-token';
 const applications: INestApplication[] = [];
 
 const adminService = {
-  createUser: jest.fn(),
   searchUsers: jest.fn().mockResolvedValue([
     { username: 'bob' },
   ]),
@@ -162,10 +158,6 @@ describe('Socialbook HTTP endpoints', () => {
           useValue: adminService,
         },
         {
-          provide: KeycloakAuthService,
-          useValue: {},
-        },
-        {
           provide: ProfilesService,
           useValue: {},
         },
@@ -224,6 +216,13 @@ describe('Socialbook HTTP endpoints', () => {
       ],
       'notifications',
     );
+  });
+
+  it('does not expose the legacy password login endpoint', async () => {
+    await request(users.getHttpServer())
+      .post('/api/login')
+      .send({ username: 'alice', password: 'synthetic-password' })
+      .expect(404);
   });
 
   beforeEach(() => {
@@ -304,17 +303,11 @@ describe('Socialbook HTTP endpoints', () => {
         .not.toHaveBeenCalled();
     });
 
-    it('rejects signup with invalid data', async () => {
+    it('does not expose the legacy signup endpoint', async () => {
       await request(users.getHttpServer())
         .post('/api/signup')
-        .send({
-          username: 'alice',
-          email: 'invalid-email',
-        })
-        .expect(400);
-
-      expect(adminService.createUser)
-        .not.toHaveBeenCalled();
+        .send({})
+        .expect(404);
     });
 
     it('allows authenticated user search', async () => {

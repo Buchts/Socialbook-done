@@ -21,58 +21,13 @@ async function expectStatus(promise: Promise<unknown>, status: number, error: st
 }
 
 describe('UsersController business branches', () => {
-  const signup = {
-    username: 'alice', password: 'synthetic-password', firstName: 'Alice',
-    lastName: 'Example', age: 24, email: 'alice@example.com',
-  };
-  const login = { username: 'alice', password: 'synthetic-password' };
   const admin = {
-    createUser: jest.fn(), findUserByUsername: jest.fn(), searchUsers: jest.fn(),
+    findUserByUsername: jest.fn(), searchUsers: jest.fn(),
     setUserEnabled: jest.fn(), deleteUserByUsername: jest.fn(),
   };
-  const auth = { loginWithPassword: jest.fn() };
   const profiles = { upsertImage: jest.fn(), findByUsername: jest.fn() };
-  const controller = new UsersController(admin as never, auth as never, profiles as never);
+  const controller = new UsersController(admin as never, profiles as never);
 
-  it.each(Object.keys(signup) as (keyof typeof signup)[])(
-    'rejects signup without %s before calling Keycloak', async field => {
-      await expectStatus(controller.signup({ ...signup, [field]: '' } as typeof signup), 400, 'Missing required fields');
-      expect(admin.createUser).not.toHaveBeenCalled();
-    },
-  );
-  it('creates a user with valid signup data', async () => {
-    admin.createUser.mockResolvedValueOnce(undefined);
-    await expect(controller.signup(signup)).resolves.toEqual({ ok: true });
-    expect(admin.createUser).toHaveBeenCalledWith(signup);
-  });
-  it('preserves a signup conflict reported by Keycloak', async () => {
-    admin.createUser.mockRejectedValueOnce(Object.assign(new Error('Already exists'), { status: 409 }));
-    await expectStatus(controller.signup(signup), 409, 'Already exists');
-  });
-  it('maps an unexpected signup dependency failure to 502', async () => {
-    admin.createUser.mockRejectedValueOnce({});
-    await expectStatus(controller.signup(signup), 502, 'Failed to create user');
-  });
-  it.each([{ username: '', password: 'x' }, { username: 'alice', password: '' }])(
-    'rejects incomplete login data', async body => {
-      await expectStatus(controller.login(body), 400, 'Missing required fields');
-      expect(auth.loginWithPassword).not.toHaveBeenCalled();
-    },
-  );
-  it('returns the login response from the authentication service', async () => {
-    const token = { access_token: 'synthetic-token' };
-    auth.loginWithPassword.mockResolvedValueOnce(token);
-    await expect(controller.login(login)).resolves.toEqual(token);
-    expect(auth.loginWithPassword).toHaveBeenCalledWith(login.username, login.password);
-  });
-  it('preserves a rejected login status', async () => {
-    auth.loginWithPassword.mockRejectedValueOnce(Object.assign(new Error('Invalid credentials'), { status: 401 }));
-    await expectStatus(controller.login(login), 401, 'Invalid credentials');
-  });
-  it('maps an unexpected login dependency failure to 502', async () => {
-    auth.loginWithPassword.mockRejectedValueOnce({});
-    await expectStatus(controller.login(login), 502, 'Login failed');
-  });
   it('returns 404 for a missing profile', async () => {
     admin.findUserByUsername.mockResolvedValueOnce(null);
     await expectStatus(controller.profile('missing'), 404, 'User not found');

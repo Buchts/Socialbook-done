@@ -1,34 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsBoolean, IsEmail, IsNumber, IsOptional, IsString } from 'class-validator';
-
-export class SignupDto {
-  @IsString()
-  username!: string;
-
-  @IsEmail()
-  email!: string;
-
-  @IsString()
-  password!: string;
-
-  @IsString()
-  firstName!: string;
-
-  @IsString()
-  lastName!: string;
-
-  @Type(() => Number)
-  @IsNumber()
-  age!: number;
-}
-
-export class LoginDto {
-  @IsString()
-  username!: string;
-
-  @IsString()
-  password!: string;
-}
+import { IsBoolean, IsNumber, IsOptional, IsString } from 'class-validator';
 
 export class ImportDto {
   @IsString()

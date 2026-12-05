@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { KeycloakAdminService } from '../../auth/keycloak-admin.service';
-import { KeycloakAuthService } from '../../auth/keycloak-auth.service';
 import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
 import { RolesGuard } from '../../auth/roles.guard';
 import { DatabaseModule } from '../../database/database.module';
@@ -13,7 +12,6 @@ import { UsersController } from './users.controller';
   controllers: [UsersController],
   providers: [
     KeycloakAdminService,
-    KeycloakAuthService,
     RolesGuard,
     KeycloakAuthGuard,
   ],

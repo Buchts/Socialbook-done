@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getKeycloak } from './keycloak';
-import { hasKeycloakConfig, keycloakConfig } from './keycloak-config';
+import { hasKeycloakConfig } from './keycloak-config';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 const ADMIN_ROLES = ['realm-admin', 'real-admin', 'admin'];
@@ -13,29 +13,58 @@ const DASHBOARD_PATH = '/dashboard';
 const BOOKLISTS_PATH = '/booklists';
 const keyFor = (item) =>
   item.id || item._id || `${item.user ?? 'anon'}-${item.book ?? 'untitled'}-${item.created_at ?? ''}`;
-const AUTH_DISABLED = false;
 const MIN_COVER_BYTES = 2048;
 const COVER_TIMEOUT_MS = 5000;
-const AUTH_NOTICE_TIMEOUT_MS = 5000;
 
-const authFetch = async (path, token, options = {}) => {
-  if (!token) {
-    throw new Error('Missing access token');
+// Initialize the singleton only once, including under React StrictMode.
+let authInitialization;
+const initializeAuth = () => {
+  if (!authInitialization) {
+    authInitialization = getKeycloak().init({
+      onLoad: 'check-sso',
+      flow: 'standard',
+      pkceMethod: 'S256',
+      checkLoginIframe: false,
+    });
   }
+  return authInitialization;
+};
 
-  const response = await fetch(apiUrl(path), {
+const refreshAccessToken = async () => {
+  const keycloak = getKeycloak();
+  if (!keycloak.authenticated || !keycloak.token) {
+    throw new Error('Sign in to continue.');
+  }
+  try {
+    await keycloak.updateToken(30);
+  } catch {
+    keycloak.clearToken();
+    throw new Error('Session expired. Please sign in again.');
+  }
+  if (!keycloak.authenticated || !keycloak.token) {
+    throw new Error('Session expired. Please sign in again.');
+  }
+  return keycloak.token;
+};
+
+const fetchWithToken = async (path, token, options = {}) => {
+  const freshToken = token ? await refreshAccessToken() : null;
+  return fetch(apiUrl(path), {
     ...options,
     headers: {
       ...(options.headers || {}),
-      Authorization: `Bearer ${token}`,
+      ...(freshToken ? { Authorization: `Bearer ${freshToken}` } : {}),
     },
   });
+};
 
+const authFetch = async (path, token, options = {}) => {
+  if (!token) throw new Error('Missing access token');
+  const response = await fetchWithToken(path, token, options);
   if (!response.ok) {
     const message = await response.text();
     throw new Error(message || `Request failed: ${response.status}`);
   }
-
   return response.json();
 };
 
@@ -127,27 +156,12 @@ const formatRefreshTime = (value) => {
 
 const App = () => {
   const canvasRef = useRef(null);
-  const initAuthRef = useRef(false);
   const [authState, setAuthState] = useState({ loading: true, authenticated: false });
   const [profile, setProfile] = useState(null);
   const [authError, setAuthError] = useState('');
-  const [authNotice, setAuthNotice] = useState(null);
   const [feed, setFeed] = useState([]);
   const [feedSource, setFeedSource] = useState('feed');
-  const [authView, setAuthView] = useState('signin');
   const [path, setPath] = useState(window.location.pathname);
-  const [localToken, setLocalToken] = useState('');
-  const [loginState, setLoginState] = useState({ loading: false, error: '' });
-  const [loginForm, setLoginForm] = useState({ username: '', password: '' });
-  const [signupState, setSignupState] = useState({ loading: false, error: '', success: false });
-  const [signupForm, setSignupForm] = useState({
-    username: '',
-    email: '',
-    password: '',
-    firstName: '',
-    lastName: '',
-    age: '',
-  });
   const [profileState, setProfileState] = useState({ loading: false, error: '', data: null });
   const [booklists, setBooklists] = useState([]);
   const [activeBooklistId, setActiveBooklistId] = useState('');
@@ -189,20 +203,6 @@ const App = () => {
   const [replyState, setReplyState] = useState({ loading: false, error: '' });
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedItems, setExpandedItems] = useState(() => new Set());
-
-  useEffect(() => {
-    if (!authNotice) return undefined;
-    const timeout = window.setTimeout(() => {
-      setAuthNotice(null);
-    }, AUTH_NOTICE_TIMEOUT_MS);
-
-    return () => window.clearTimeout(timeout);
-  }, [authNotice]);
-
-  const showAuthNotice = (message, tone = 'error') => {
-    if (!message) return;
-    setAuthNotice({ message, tone });
-  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -282,10 +282,10 @@ const App = () => {
   }, []);
 
   useEffect(() => {
-    if (path !== '/') return;
+    if (authState.loading || path !== '/') return;
     window.history.replaceState({}, '', DASHBOARD_PATH);
     setPath(DASHBOARD_PATH);
-  }, [path]);
+  }, [path, authState.loading]);
 
   const navigate = (nextPath) => {
     if (nextPath === path) return;
@@ -293,7 +293,10 @@ const App = () => {
     setPath(nextPath);
   };
 
-  const getActiveToken = () => localToken || getKeycloak().token;
+  const getActiveToken = () => {
+    const keycloak = getKeycloak();
+    return keycloak.authenticated ? keycloak.token : undefined;
+  };
   const profileMatch = path.match(/^\/profile\/([^/]+)$/);
   const profileUsername = profileMatch ? decodeURIComponent(profileMatch[1]) : '';
   const bookMatch = path.match(/^\/book\/(.+)$/);
@@ -311,65 +314,70 @@ const App = () => {
       return;
     }
 
-    if (initAuthRef.current) {
-      return;
-    }
-    initAuthRef.current = true;
-
+    let active = true;
     const keycloak = getKeycloak();
+    const endSession = () => {
+      if (!active) return;
+      setProfile(null);
+      setFeed([]);
+      setBooklists([]);
+      setBooklistItems([]);
+      setActiveBooklistId('');
+      setFriendsState({ loading: false, error: '', friends: [] });
+      setFriendBooklists({});
+      setNotificationsState({ loading: false, error: '', items: [] });
+      setAuthState({ loading: false, authenticated: false });
+      setAuthError('Session ended. Please sign in again.');
+    };
+    keycloak.onAuthLogout = endSession;
 
-    keycloak
-      .init({
-        onLoad: 'check-sso',
-        checkLoginIframe: false,
-      })
-      .then((authenticated) => {
+    initializeAuth()
+      .then(async (authenticated) => {
+        if (!active) return;
+        setPath(window.location.pathname);
         setAuthState({ loading: false, authenticated });
         if (!authenticated) return;
 
-        keycloak
-          .loadUserProfile()
-          .then((profileData) => {
-            setProfile(profileData);
-            const username = profileData?.username || profileData?.preferred_username;
-            if (username && window.location.pathname === '/') {
-              navigate(DASHBOARD_PATH);
-            }
-          })
-          .catch(() => {
-            setAuthError('Unable to load user profile.');
-          });
-
-        loadFeed(keycloak.token);
+        // The adapter provides the authenticated identity in memory.
+        const claims = keycloak.tokenParsed || {};
+        setProfile({
+          username: claims.preferred_username,
+          firstName: claims.given_name,
+          lastName: claims.family_name,
+          email: claims.email,
+        });
+        await loadFeed();
       })
-      .catch((err) => {
-        console.error('Keycloak initialization error:', err);
-        setAuthError('Failed to initialize authentication.');
+      .catch(() => {
+        if (!active) return;
+        setAuthError('Failed to initialize authentication. Reload to retry.');
         setAuthState({ loading: false, authenticated: false });
       });
 
     const refreshInterval = setInterval(() => {
       if (!keycloak.authenticated) return;
-      keycloak
-        .updateToken(70)
-        .catch(() => {
-          setAuthError('Session expired. Please log in again.');
-        });
-    }, 60000);
+      refreshAccessToken().catch(endSession);
+    }, 15000);
 
-    return () => clearInterval(refreshInterval);
+    return () => {
+      active = false;
+      clearInterval(refreshInterval);
+      if (keycloak.onAuthLogout === endSession) {
+        keycloak.onAuthLogout = undefined;
+      }
+    };
   }, []);
 
   useEffect(() => {
-    if (!profileUsername) return;
+    if (!authState.authenticated || !profileUsername) return;
     fetchProfile(profileUsername);
     fetchBooklists(profileUsername);
-  }, [profileUsername, localToken]);
+  }, [profileUsername, authState.authenticated]);
 
   useEffect(() => {
     if (!profile?.username && !profile?.preferred_username) return;
     fetchBooklists(profile?.username || profile?.preferred_username);
-  }, [profile?.username, profile?.preferred_username, localToken]);
+  }, [profile?.username, profile?.preferred_username, authState.authenticated]);
 
   useEffect(() => {
     if (!booklists.length) {
@@ -451,12 +459,12 @@ const App = () => {
     return () => {
       active = false;
     };
-  }, [isFriendsView]);
+  }, [isFriendsView, authState.authenticated]);
 
   useEffect(() => {
     if (!isNotificationsView) return;
     fetchNotifications();
-  }, [isNotificationsView]);
+  }, [isNotificationsView, authState.authenticated]);
 
   useEffect(() => {
     const query = searchQuery.trim();
@@ -476,9 +484,7 @@ const App = () => {
 
         const token = getActiveToken();
         const usersPromise = token
-          ? fetch(apiUrl(`/users?search=${encodeURIComponent(query)}`), {
-              headers: { Authorization: `Bearer ${token}` },
-            })
+          ? fetchWithToken(`/users?search=${encodeURIComponent(query)}`, token)
               .then(async (response) => {
                 if (response.status === 404) return { users: [] };
                 if (!response.ok) {
@@ -504,18 +510,13 @@ const App = () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [searchQuery]);
+  }, [searchQuery, authState.authenticated]);
 
-  const loadFeed = async (tokenOverride) => {
+  const loadFeed = async () => {
     try {
-      const keycloak = getKeycloak();
-      const token = tokenOverride || localToken || keycloak.token;
-      if (!token) {
-        throw new Error('Missing access token');
-      }
-      if (keycloak.authenticated && !tokenOverride) {
-        await keycloak.updateToken(70);
-      }
+      const token = getActiveToken();
+      if (!token) throw new Error('Missing access token');
+
       const feedRes = await authFetch('/feed', token);
       const items = Array.isArray(feedRes?.feed) ? feedRes.feed : [];
       if (items.length > 0) {
@@ -571,60 +572,29 @@ const App = () => {
     return `${item.book} was ${status} by ${user} with ${ratingText}.`;
   };
 
-  const handleLogin = () => {
-    const keycloak = getKeycloak();
-    keycloak.login({
-      idpHint: 'github',
-      redirectUri: window.location.href,
-    });
-  };
-
-  const handleKeycloakLogin = () => {
-    const keycloak = getKeycloak();
-    keycloak.login({ redirectUri: window.location.href });
-  };
-
-  const handleLogout = () => {
-    getKeycloak().logout();
-    setLocalToken('');
-    setProfile(null);
-    setAuthState({ loading: false, authenticated: false });
-    navigate(DASHBOARD_PATH);
-  };
-
-  const handleLoginChange = (event) => {
-    const { name, value } = event.target;
-    setLoginForm((prev) => ({ ...prev, [name]: value }));
-  };
-
-  const handlePasswordLogin = async (event) => {
-    event.preventDefault();
-    setLoginState({ loading: true, error: '' });
+  const handleKeycloakLogin = async () => {
     try {
-      const response = await fetch(apiUrl('/login'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(loginForm),
-      });
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || `Login failed: ${response.status}`);
-      }
-      const data = await response.json();
-      if (!data?.access_token) {
-        throw new Error('Missing access token');
-      }
-      setLocalToken(data.access_token);
-      setProfile({ username: loginForm.username });
-      setAuthState({ loading: false, authenticated: true });
-      setLoginState({ loading: false, error: '' });
-      setAuthNotice(null);
-      navigate(DASHBOARD_PATH);
-      loadFeed(data.access_token);
-    } catch (err) {
-      const message = err.message || 'Login failed.';
-      setLoginState({ loading: false, error: message });
-      showAuthNotice(message);
+      await initializeAuth();
+      await getKeycloak().login({ redirectUri: window.location.origin + DASHBOARD_PATH });
+    } catch {
+      setAuthError('Unable to start sign in. Reload and try again.');
+    }
+  };
+
+  const handleRegistration = async () => {
+    try {
+      await initializeAuth();
+      await getKeycloak().register({ redirectUri: window.location.origin + DASHBOARD_PATH });
+    } catch {
+      setAuthError('Unable to start registration. Reload and try again.');
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await getKeycloak().logout({ redirectUri: window.location.origin + DASHBOARD_PATH });
+    } catch {
+      setAuthError('Unable to sign out. Please try again.');
     }
   };
 
@@ -684,9 +654,7 @@ const App = () => {
     setProfileState({ loading: true, error: '', data: null });
     try {
       const token = getActiveToken();
-      const response = await fetch(apiUrl(`/profile/${username}`), {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
+      const response = await fetchWithToken(`/profile/${encodeURIComponent(username)}`, token);
       if (!response.ok) {
         const message = await response.text();
         throw new Error(message || `Profile request failed: ${response.status}`);
@@ -793,7 +761,7 @@ const App = () => {
         coverUrl: '',
       });
       setBookReviewState({ loading: false, error: '', success: true });
-      loadFeed(token);
+      loadFeed();
       const response = await fetch(apiUrl(`/books/${encodeURIComponent(bookTitle)}`));
       if (response.ok) {
         const data = await response.json();
@@ -1055,34 +1023,6 @@ const App = () => {
     return parsed.toLocaleDateString();
   };
 
-  const handleSignupChange = (event) => {
-    const { name, value } = event.target;
-    setSignupForm((prev) => ({ ...prev, [name]: value }));
-  };
-
-  const handleSignupSubmit = async (event) => {
-    event.preventDefault();
-    setSignupState({ loading: true, error: '', success: false });
-    try {
-      const response = await fetch(apiUrl('/signup'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(signupForm),
-      });
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || `Signup failed: ${response.status}`);
-      }
-      setSignupState({ loading: false, error: '', success: true });
-      showAuthNotice('Account created. Sign in to continue.', 'success');
-      setAuthView('signin');
-    } catch (err) {
-      const message = err.message || 'Signup failed.';
-      setSignupState({ loading: false, error: message, success: false });
-      showAuthNotice(message);
-    }
-  };
-
   const handleImageError = (badKey) => {
     setFeed((prev) =>
       prev.map((item) => (keyFor(item) === badKey ? { ...item, coverUrl: null } : item)),
@@ -1218,20 +1158,6 @@ const App = () => {
         </div>
       </header>
 
-      {authNotice && !authState.authenticated && (
-        <div className={`auth-notice auth-notice-${authNotice.tone}`} role="status" aria-live="polite">
-          <p>{authNotice.message}</p>
-          <button
-            className="auth-notice-close"
-            type="button"
-            onClick={() => setAuthNotice(null)}
-            aria-label="Dismiss message"
-          >
-            ×
-          </button>
-        </div>
-      )}
-
       {authState.loading ? (
         <main className="auth-shell">
           <section className="auth-hero">
@@ -1244,153 +1170,29 @@ const App = () => {
         </main>
       ) : !authState.authenticated ? (
         <main className="auth-shell">
-          {authView === 'signup' ? (
-            <section className="auth-hero">
-              <div className="hero-copy">
-                <p className="label">Create account</p>
-                <h1>Join Socialbook</h1>
-                <p className="lede">Tell us a bit about you to get started.</p>
-                <div className="actions">
-                  <button className="ghost" type="button" onClick={() => setAuthView('signin')}>
-                    Back to sign in
-                  </button>
-                </div>
-              </div>
-              <div className="panel shadow">
-                <p className="label">New profile</p>
-                <h3>Create your account</h3>
-                <p className="meta">Your credentials are stored in Keycloak.</p>
-                <form className="form vertical" onSubmit={handleSignupSubmit}>
-                  <label className="field">
-                    <span className="meta">First name</span>
-                    <input
-                      name="firstName"
-                      value={signupForm.firstName}
-                      onChange={handleSignupChange}
-                      autoComplete="given-name"
-                      required
-                    />
-                  </label>
-                  <label className="field">
-                    <span className="meta">Last name</span>
-                    <input
-                      name="lastName"
-                      value={signupForm.lastName}
-                      onChange={handleSignupChange}
-                      autoComplete="family-name"
-                      required
-                    />
-                  </label>
-                  <label className="field">
-                    <span className="meta">Age</span>
-                    <input
-                      name="age"
-                      type="number"
-                      min="13"
-                      value={signupForm.age}
-                      onChange={handleSignupChange}
-                      autoComplete="bday-year"
-                      required
-                    />
-                  </label>
-                  <label className="field">
-                    <span className="meta">Username</span>
-                    <input
-                      name="username"
-                      value={signupForm.username}
-                      onChange={handleSignupChange}
-                      autoComplete="username"
-                      required
-                    />
-                  </label>
-                  <label className="field">
-                    <span className="meta">Email</span>
-                    <input
-                      name="email"
-                      type="email"
-                      value={signupForm.email}
-                      onChange={handleSignupChange}
-                      autoComplete="email"
-                      required
-                    />
-                  </label>
-                  <label className="field">
-                    <span className="meta">Password</span>
-                    <input
-                      name="password"
-                      type="password"
-                      value={signupForm.password}
-                      onChange={handleSignupChange}
-                      autoComplete="new-password"
-                      required
-                    />
-                  </label>
-                  <button className="primary" type="submit" disabled={signupState.loading}>
-                    {signupState.loading ? 'Creating...' : 'Create account'}
-                  </button>
-                </form>
-              </div>
-            </section>
-          ) : (
-            <section className="auth-hero">
-              <div className="hero-copy">
-                <p className="label">Sign in required</p>
+          <section className="auth-hero">
+            <div className="hero-copy">
+              <p className="label">Sign in required</p>
               <h1>Welcome back to Socialbook</h1>
               <p className="lede">Log in to see your personalized reading feed.</p>
-                {authError && <p className="empty-state">{authError}</p>}
+            </div>
+            <div className="panel shadow">
+              <p className="label">Secure sign in</p>
+              <h3>Continue to Keycloak</h3>
+              <p className="meta">Sign in or create your account directly with our identity provider.</p>
+              {authError && <p className="empty-state" role="alert">{authError}</p>}
+              {hasConfig && (
                 <div className="actions">
-                  <button
-                    className="danger-login-button"
-                    type="button"
-                    onClick={(event) => event.preventDefault()}
-                  >
-                    Do Not Press
+                  <button className="primary" type="button" onClick={handleKeycloakLogin}>
+                    Sign in
                   </button>
-                  {hasConfig && (
-                    <>
-                      <button className="cta" type="button" onClick={handleLogin}>
-                        Continue with GitHub
-                      </button>
-                      <button className="primary" type="button" onClick={() => setAuthView('signup')}>
-                        Create account
-                      </button>
-                    </>
-                  )}
+                  <button className="ghost" type="button" onClick={handleRegistration}>
+                    Create account
+                  </button>
                 </div>
-              </div>
-              <div className="panel shadow">
-                <p className="label">Sign in</p>
-                <h3>Username & password</h3>
-                <p className="meta">Sign in with your username and password.</p>
-                <form className="form vertical" onSubmit={handlePasswordLogin}>
-                  <label className="field">
-                    <span className="meta">Username</span>
-                    <input
-                      name="username"
-                      value={loginForm.username}
-                      onChange={handleLoginChange}
-                      autoComplete="username"
-                      required
-                    />
-                  </label>
-                  <label className="field">
-                    <span className="meta">Password</span>
-                    <input
-                      name="password"
-                      type="password"
-                      value={loginForm.password}
-                      onChange={handleLoginChange}
-                      autoComplete="current-password"
-                      required
-                    />
-                  </label>
-                  <button className="primary" type="submit" disabled={loginState.loading}>
-                    {loginState.loading ? 'Signing in...' : 'Sign in'}
-                  </button>
-                </form>
-              </div>
-            </section>
-          )}
+              )}
+            </div>
+          </section>
         </main>
       ) : isAdmin ? (
         <main className="admin-shell">

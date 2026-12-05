@@ -3,22 +3,11 @@ import * as http from 'http';
 import * as https from 'https';
 import type { IncomingHttpHeaders } from 'http';
 
-type SignupPayload = {
-  username: string;
-  email?: string;
-  password: string;
-  firstName?: string;
-  lastName?: string;
-  age?: number | string;
-};
-
 type KeycloakConfig = {
   url: string;
   realm: string;
   clientId: string;
-  clientSecret?: string;
-  adminUsername?: string;
-  adminPassword?: string;
+  clientSecret: string;
 };
 
 @Injectable()
@@ -31,62 +20,23 @@ export class KeycloakAdminService {
       return;
     }
 
-    const url = process.env.KEYCLOAK_URL;
-    const realm = process.env.KEYCLOAK_REALM || 'myapp';
-    const clientId = process.env.KEYCLOAK_ADMIN_CLIENT_ID;
+    const url = process.env.KEYCLOAK_URL?.trim().replace(/\/+$/, '');
+    const realm = process.env.KEYCLOAK_REALM?.trim();
+    const clientId = process.env.KEYCLOAK_ADMIN_CLIENT_ID?.trim();
     const clientSecret = process.env.KEYCLOAK_ADMIN_CLIENT_SECRET;
-    const adminUsername = process.env.KEYCLOAK_ADMIN_USERNAME;
-    const adminPassword = process.env.KEYCLOAK_ADMIN_PASSWORD;
 
-    const hasClientCredentials = Boolean(
-      clientId && clientSecret && clientSecret !== 'CHANGE_ME',
-    );
-    const hasAdminPasswordGrant = Boolean(clientId && adminUsername && adminPassword);
-
-    if (!url || !realm || !clientId || (!hasClientCredentials && !hasAdminPasswordGrant)) {
+    if (!url || !realm || !clientId ||
+        !clientSecret || !clientSecret.trim() ||
+        clientSecret.trim() === 'CHANGE_ME') {
       throw new Error(
-        'Keycloak admin client is not configured. Set a valid KEYCLOAK_ADMIN_CLIENT_SECRET or provide KEYCLOAK_ADMIN_USERNAME and KEYCLOAK_ADMIN_PASSWORD.',
+        'Keycloak administrative client credentials are not configured',
       );
     }
 
-    this.config = { url, realm, clientId, clientSecret, adminUsername, adminPassword };
-    this.tokenUrl = new URL(`${url}/realms/${realm}/protocol/openid-connect/token`);
-  }
-
-  async createUser(payload: SignupPayload) {
-    this.loadConfig();
-    const token = await this.fetchAdminToken();
-    const { url, realm } = this.config!;
-    const endpoint = new URL(`${url}/admin/realms/${realm}/users`);
-
-    const body = JSON.stringify({
-      username: payload.username,
-      email: payload.email || undefined,
-      firstName: payload.firstName || undefined,
-      lastName: payload.lastName || undefined,
-      enabled: true,
-      emailVerified: Boolean(payload.email),
-      attributes: payload.age ? { age: [String(payload.age)] } : undefined,
-      credentials: [
-        {
-          type: 'password',
-          value: payload.password,
-          temporary: false,
-        },
-      ],
-    });
-
-    const result = await this.request('POST', endpoint, {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    }, body);
-
-    if (result.status < 200 || result.status >= 300) {
-      const detail = result.body || 'Failed to create user';
-      const error = new Error(detail);
-      (error as any).status = result.status;
-      throw error;
-    }
+    this.config = { url, realm, clientId, clientSecret };
+    this.tokenUrl = new URL(
+      `${url}/realms/${realm}/protocol/openid-connect/token`,
+    );
   }
 
   async findUserByUsername(username: string) {
@@ -206,54 +156,26 @@ export class KeycloakAdminService {
   }
 
   private async fetchAdminToken() {
-    const { clientId, clientSecret, adminUsername, adminPassword } = this.config!;
+    const { clientId, clientSecret } = this.config!;
 
-    if (clientSecret && clientSecret !== 'CHANGE_ME') {
-      const result = await this.request(
-        'POST',
-        this.tokenUrl!,
-        { 'Content-Type': 'application/x-www-form-urlencoded' },
-        new URLSearchParams({
-          grant_type: 'client_credentials',
-          client_id: clientId,
-          client_secret: clientSecret,
-        }).toString(),
-      );
-
-      if (result.status >= 200 && result.status < 300) {
-        return this.parseAccessToken(result.body);
-      }
-
-      if (!adminUsername || !adminPassword) {
-        throw new Error(
-          `Keycloak token request failed (${result.status}). Check KEYCLOAK_ADMIN_CLIENT_SECRET and ensure client "${clientId}" is confidential with service accounts enabled.`,
-        );
-      }
-    }
-
-    if (!adminUsername || !adminPassword) {
-      throw new Error('Keycloak admin password grant is not configured');
-    }
-
-    const fallbackResult = await this.request(
+    const result = await this.request(
       'POST',
       this.tokenUrl!,
       { 'Content-Type': 'application/x-www-form-urlencoded' },
       new URLSearchParams({
-        grant_type: 'password',
+        grant_type: 'client_credentials',
         client_id: clientId,
-        username: adminUsername,
-        password: adminPassword,
+        client_secret: clientSecret,
       }).toString(),
     );
 
-    if (fallbackResult.status < 200 || fallbackResult.status >= 300) {
+    if (result.status < 200 || result.status >= 300) {
       throw new Error(
-        `Keycloak token request failed (${fallbackResult.status}). Check admin client credentials and fallback admin username/password.`,
+        `Keycloak client credentials request failed (${result.status})`,
       );
     }
 
-    return this.parseAccessToken(fallbackResult.body);
+    return this.parseAccessToken(result.body);
   }
 
   private parseAccessToken(body: string) {

@@ -17,8 +17,6 @@ export default defineConfig({
       '/api/imports': 'http://127.0.0.1:5000',
       '/api/health': 'http://127.0.0.1:5000',
 
-      '/api/signup': 'http://127.0.0.1:5001',
-      '/api/login': 'http://127.0.0.1:5001',
       '/api/profile': 'http://127.0.0.1:5001',
       '/api/users': 'http://127.0.0.1:5001',
       '/api/admin': 'http://127.0.0.1:5001',
