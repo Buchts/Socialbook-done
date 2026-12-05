@@ -6,7 +6,7 @@ COPY vite.config.js ./
 COPY index.html ./
 COPY src ./src
 
-RUN npm install
+RUN npm ci
 RUN npm run build
 
 FROM nginx:1.27-alpine

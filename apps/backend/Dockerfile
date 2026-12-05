@@ -6,7 +6,7 @@ COPY tsconfig*.json ./
 COPY src ./src
 COPY schemas ./schemas
 
-RUN npm install
+RUN npm ci
 RUN npm run build
 
 FROM node:20-alpine
@@ -16,7 +16,7 @@ ARG APP_ENTRY=dist/apps/reviews/main.js
 ENV APP_ENTRY=${APP_ENTRY}
 
 COPY package*.json ./
-RUN npm install --omit=dev
+RUN npm ci --omit=dev
 
 COPY --from=builder /app/dist ./dist
 COPY schemas ./schemas

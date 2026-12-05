@@ -24,3 +24,5 @@ dist/
 
 # Logs
 *.log
+
+/apps/backend/coverage/

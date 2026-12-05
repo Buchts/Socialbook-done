@@ -59,10 +59,13 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
   };
 
   private getRabbitUrl() {
-    return (
-      process.env.RABBITMQ_URL ||
-      'amqp://admin:HelloWorld123@rabbitmq-service-api.rabbitmq.svc.cluster.local:5672'
-    );
+    const url = process.env.RABBITMQ_URL;
+
+    if (!url) {
+      throw new Error('RABBITMQ_URL is not configured');
+    }
+
+    return url;
   }
 
   async onModuleInit() {
