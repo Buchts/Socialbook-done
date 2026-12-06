@@ -117,13 +117,24 @@ Administrator authentication succeeded. The existing placeholder administrator d
 
 ### Stage D — Direct local API verification
 
-Item-read status codes below are ordered **private / public / unlisted**.
+Status codes for item reads are ordered **private / public / unlisted**.
 
-1. **Anonymous item reads.** Returned 404 / 200 / 404.
-2. **Authentication failures.** An invalid bearer on public items returned 401. Anonymous `GET /api/me/booklists` also returned 401.
-3. **Anonymous public owner collection.** Returned only the explicitly public booklist, with the restricted public response fields.
-4. **Authenticated ordinary nonowner.** Item reads returned 404 / 200 / 404. Item insertion and list deletion each returned 404 for all three visibility types. The nonowner's `GET /api/me/booklists` returned 200 with an empty collection. An initial malformed copied token returned 401. Correctly copying a fresh token restored authentication. Only requests made after successful authentication count as nonowner authorization evidence.
-5. **Authenticated realm administrator.** A real local Keycloak account with realm `admin` authenticated successfully. Its owner collection returned 200 with an empty collection. Item reads returned 404 / 200 / 404. Item insertion and list deletion each returned 404 for all three visibility types.
+| Check | Caller | Operation | Verified result |
+|---|---|---|---|
+| D.1 | Anonymous | GET `/api/booklists/:booklistId/items` | 404 / 200 / 404 |
+| D.2 | Invalid bearer | GET public booklist items | 401 |
+| D.2 | Anonymous | GET `/api/me/booklists` | 401 |
+| D.3 | Anonymous | GET `/api/booklists/:ownerId` | Returned only the explicitly public booklist, with restricted public response fields |
+| D.4 | Ordinary nonowner | GET `/api/me/booklists` | 200 with an empty collection |
+| D.4 | Ordinary nonowner | GET `/api/booklists/:booklistId/items` | 404 / 200 / 404 |
+| D.4 | Ordinary nonowner | POST `/api/booklists/:booklistId/items` | 404 for all three visibility types |
+| D.4 | Ordinary nonowner | DELETE `/api/booklists/:booklistId` | 404 for all three visibility types |
+| D.5 | Realm administrator | GET `/api/me/booklists` | 200 with an empty collection |
+| D.5 | Realm administrator | GET `/api/booklists/:booklistId/items` | 404 / 200 / 404 |
+| D.5 | Realm administrator | POST `/api/booklists/:booklistId/items` | 404 for all three visibility types |
+| D.5 | Realm administrator | DELETE `/api/booklists/:booklistId` | 404 for all three visibility types |
+
+For D.4, an initial malformed copied token returned 401. Authentication succeeded with a correctly copied fresh token. Only requests made after successful authentication count as ordinary nonowner authorization evidence. For D.5, a real local Keycloak account with the realm `admin` role authenticated successfully.
 
 ### Stage E — General regression checks (11/11 passed)
 
@@ -177,4 +188,4 @@ Automated MongoDB integration ran against an existing MongoDB 7 image in a tempo
 - Mutation-lock recovery and migration procedures remain outstanding.
 - Cross-service workload authentication and remaining data isolation work are deferred.
 - Deployed Kubernetes runtime verification has not been performed.
-- GitHub CI for this change is pending.
+- GitHub CI passed for implementation commit `c0c5f1c`.
