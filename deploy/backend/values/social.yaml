@@ -1,6 +1,6 @@
 image:
   repository: alazar111/socialbook-social
-  tag: 728f43e6d5550c580c06bdacf755db8a9e83e1f8
+  tag: b68c73d5646d3084a4f120c361ef783dd339ba3b
 
 replicaCount: 1
 
