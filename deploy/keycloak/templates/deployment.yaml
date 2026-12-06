@@ -13,13 +13,6 @@ spec:
     metadata:
       labels:
         app: keycloak
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9000"
-        prometheus.io/path: "/metrics"
-        {{- if .Values.realmImport.enabled }}
-        socialbook/realm-checksum: {{ include (print $.Template.BasePath "/realm-configmap.yaml") . | sha256sum | quote }}
-        {{- end }}
     spec:
       containers:
         - name: keycloak
@@ -28,14 +21,9 @@ spec:
             - start
             - --http-enabled=true
             - --http-port=8080
-            # Full public URL: tokens always carry this issuer, even when the
-            # backend reaches Keycloak through the in-cluster service.
-            - --hostname=https://{{ .Values.domain }}
-            # TLS terminates at the Traefik ingress.
-            - --proxy-headers=xforwarded
-            {{- if .Values.realmImport.enabled }}
-            - --import-realm
-            {{- end }}
+            - --hostname=$(KC_HOSTNAME)
+            - --hostname-strict=false
+            - --proxy=edge
           env:
             - name: KC_DB
               value: {{ .Values.keycloak.database.vendor | quote }}
@@ -51,24 +39,18 @@ spec:
                 secretKeyRef:
                   name: keycloak-db-secret
                   key: password
-            # Only used to create the initial master-realm admin on an empty database.
-            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+            - name: KEYCLOAK_ADMIN
               valueFrom:
                 secretKeyRef:
                   name: keycloak-admin-secret
                   key: username
-            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+            - name: KEYCLOAK_ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: keycloak-admin-secret
                   key: password
-            {{- if .Values.realmImport.enabled }}
-            - name: SOCIALBOOK_ADMIN_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.realmImport.adminClientSecretRef.name }}
-                  key: {{ .Values.realmImport.adminClientSecretRef.key }}
-            {{- end }}
+            - name: KC_HOSTNAME
+              value: {{ .Values.domain | quote }}
             - name: KC_HEALTH_ENABLED
               value: "true"
             - name: KC_METRICS_ENABLED
@@ -77,38 +59,25 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
-            - name: management
-              containerPort: 9000
-              protocol: TCP
           startupProbe:
             httpGet:
-              path: /health/started
-              port: management
+              path: /health/ready
+              port: http
             failureThreshold: 30
             periodSeconds: 10
           livenessProbe:
             httpGet:
               path: /health/live
-              port: management
+              port: http
+            initialDelaySeconds: 120
             periodSeconds: 30
             timeoutSeconds: 5
           readinessProbe:
             httpGet:
               path: /health/ready
-              port: management
+              port: http
+            initialDelaySeconds: 60
             periodSeconds: 10
             timeoutSeconds: 5
           resources:
             {{- toYaml .Values.keycloak.resources | nindent 12 }}
-          {{- if .Values.realmImport.enabled }}
-          volumeMounts:
-            - name: realm-import
-              mountPath: /opt/keycloak/data/import
-              readOnly: true
-          {{- end }}
-      {{- if .Values.realmImport.enabled }}
-      volumes:
-        - name: realm-import
-          configMap:
-            name: keycloak-realm-import
-      {{- end }}
