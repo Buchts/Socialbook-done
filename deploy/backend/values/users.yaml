@@ -8,5 +8,8 @@ env:
   MONGODB_DB: users
   KEYCLOAK_URL: https://keycloak.204-168-223-99.nip.io
   KEYCLOAK_ADMIN_CLIENT_ID: socialbook-admin
+  # The web app signs in through this service (Keycloak stays the identity
+  # provider). Requires Direct Access Grants on the public client.
+  ENABLE_PASSWORD_LOGIN: "true"
 secretEnv:
   KEYCLOAK_ADMIN_CLIENT_SECRET: { name: socialbook-users, key: KEYCLOAK_ADMIN_CLIENT_SECRET }

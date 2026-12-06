@@ -7,9 +7,6 @@ COPY index.html ./
 COPY src ./src
 COPY public ./public
 
-ARG VITE_KEYCLOAK_URL
-ARG VITE_KEYCLOAK_REALM
-ARG VITE_KEYCLOAK_CLIENT_ID
 RUN npm ci
 RUN npm run build
 

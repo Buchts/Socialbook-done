@@ -1,13 +1,14 @@
 # Keycloak and authentication
 
-SocialBook delegates identity to Keycloak. The browser signs in with OpenID Connect (Authorization Code + PKCE) through `keycloak-js`; every API verifies the resulting access token itself. The users service additionally manages accounts through the Keycloak Admin API with a service account.
+SocialBook delegates identity to Keycloak: it is the password store and security manager. The browser never talks to Keycloak directly. The web app's own sign-in and sign-up screens call the users service, which talks to Keycloak on the server side (password grant, GitHub through Keycloak identity brokering, refresh, logout, and account creation through the Admin API). Every API verifies the resulting access token itself.
 
 ## Realm model
 
 | Item | Value (default) | Purpose |
 | --- | --- | --- |
 | Realm | `socialbook` | All SocialBook users and clients |
-| Public client | `socialbook` | The SPA. Standard flow + S256 PKCE, redirect URI `<app origin>/*`, web origin `<app origin>`. Direct Access Grants **off** in production (on locally for the smoke test). |
+| Public client | `socialbook` | Used by the users service on behalf of the web app. **Direct Access Grants on** (in-app username/password sign-in). Standard flow + S256 PKCE with redirect URI `<app origin>/*` (covers `/api/login/github/callback`). |
+| Identity provider | `github` (optional) | GitHub sign-in. Enable with `ENABLE_GITHUB_LOGIN=true` on the users service; the alias can be changed with `KEYCLOAK_GITHUB_IDP_ALIAS`. |
 | Audience mapper | `socialbook` in `aud` of access tokens | The APIs require this audience |
 | Confidential client | `socialbook-admin` | Service account used by the users service. Realm-management roles: `manage-users`, `view-users`, `query-users`. |
 | Realm role | `admin` | Moderation endpoints (`/api/admin/*`) and the admin view in the SPA |
@@ -19,25 +20,46 @@ Sources of truth:
 
 ## Login and token refresh
 
+All sign-in goes through the users service under `/api/login`; Keycloak's own login page is never shown.
+
 ```mermaid
 sequenceDiagram
   participant B as Browser (SPA)
+  participant U as Users service
   participant K as Keycloak
-  participant A as API
-  B->>K: check-sso (hidden iframe: /silent-check-sso.html)
-  alt no session
-    B->>K: login redirect (code_challenge S256)
-    K-->>B: redirect back with code
-    B->>K: code + code_verifier
+  participant G as GitHub
+  alt username and password
+    B->>U: POST /api/login {username, password}
+    U->>K: password grant
+  else GitHub
+    B->>U: GET /api/login/github
+    U-->>B: 302 to Keycloak (kc_idp_hint=github, PKCE S256), state+verifier in httpOnly cookie
+    B->>K: authorize
+    K-->>B: 302 to GitHub (Keycloak page skipped)
+    B->>G: sign in
+    G-->>K: callback
+    K-->>B: 302 to /api/login/github/callback?code
+    B->>U: callback (state checked against cookie)
+    U->>K: code + code_verifier
+    U-->>B: 302 to /dashboard?login=github, refresh token in a 60 s httpOnly hand-off cookie
+    B->>U: POST /api/login/github/session (cookie)
+    U->>K: refresh grant
   end
-  K-->>B: access token (aud=socialbook, typ=Bearer) + refresh token
-  B->>A: Authorization: Bearer <access token>
-  loop every 60 s and on expiry
-    B->>K: refresh if < 70 s validity left
-  end
+  U-->>B: access token (aud=socialbook) + refresh token
+  B->>U: POST /api/login/refresh (before expiry)
+  B->>U: POST /api/login/logout (ends the Keycloak session)
 ```
 
-Implementation: [`apps/frontend/src/auth/useKeycloakAuth.js`](../apps/frontend/src/auth/useKeycloakAuth.js). `keycloak-js` is initialised once per page (safe under React StrictMode). The admin view is shown for realm role `admin` (or the same role on the `socialbook` client), the exact rule the backend's `RolesGuard` applies.
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/login/providers` | Which sign-in options the UI offers (`{ password, github }`) |
+| `POST /api/login` | Username/password sign-in (`ENABLE_PASSWORD_LOGIN=true`) |
+| `GET /api/login/github`, `GET /api/login/github/callback`, `POST /api/login/github/session` | GitHub sign-in (`ENABLE_GITHUB_LOGIN=true`) |
+| `POST /api/login/refresh` | New tokens from a refresh token |
+| `POST /api/login/logout` | Revokes the Keycloak session |
+| `POST /api/signup` | Creates the account in Keycloak (Admin API) |
+
+Tokens never appear in URLs. The OAuth cookies are httpOnly, `SameSite=Lax` and scoped to `/api/login`. The SPA keeps the session in `sessionStorage` and refreshes it a minute before the access token expires ([`apps/frontend/src/lib/session.js`](../apps/frontend/src/lib/session.js)). The admin view is shown for the realm role `admin`, the same rule the backend's `RolesGuard` applies.
 
 ## Token validation in the APIs
 
@@ -82,11 +104,14 @@ Services validate this configuration at startup and refuse to start if it is inc
 | --- | --- |
 | `KEYCLOAK_ADMIN_CLIENT_ID` | Service-account client, `socialbook-admin` |
 | `KEYCLOAK_ADMIN_CLIENT_SECRET` | Its secret (Secret `socialbook-users` in k8s). The service-account token is cached until shortly before expiry. |
-| `ENABLE_PASSWORD_LOGIN` | `true` enables `POST /api/login` (password grant). Local/testing only; also requires Direct Access Grants on the client. |
+| `ENABLE_PASSWORD_LOGIN` | `true` enables `POST /api/login` (password grant), used by the in-app sign-in form. Requires Direct Access Grants on the client. On by default in `deploy/backend/values/users.yaml`. |
+| `ENABLE_GITHUB_LOGIN` | `true` enables the in-app "Continue with GitHub" button and `/api/login/github*`. Requires a GitHub identity provider in the realm. |
+| `KEYCLOAK_GITHUB_IDP_ALIAS` | Alias of that identity provider (default `github`) |
+| `APP_URL` | Public app origin for the GitHub redirect URI, e.g. `https://socialbook.example`. Without it the origin comes from `X-Forwarded-Proto`/`Host`. |
 
 ### Frontend
 
-`window.socialbookConfig = { keycloakUrl, keycloakRealm, keycloakClientId }` from `runtime-config.js` (generated from `env.VITE_KEYCLOAK_*` in [`deploy/frontend/values.yaml`](../deploy/frontend/values.yaml)), falling back to build-time `VITE_KEYCLOAK_*`, then to `socialbook`/`socialbook`.
+No Keycloak settings. The SPA only needs the API base (`VITE_API_BASE`, default `/api`). The frontend chart still renders `runtime-config.js`, but the app no longer loads it.
 
 ## Environments
 
@@ -106,7 +131,6 @@ Keycloak migrates its database schema forward on first start and cannot be downg
 kubectl -n keycloak exec statefulset/postgres-statefulset -- pg_dump -U keycloak keycloak > keycloak-backup.sql
 ```
 
-The frontend uses `keycloak-js` 23, which works against a 26 server; upgrade it together with the next frontend dependency update.
 
 ## Troubleshooting
 
@@ -117,4 +141,7 @@ The frontend uses `keycloak-js` 23, which works against a 26 server; upgrade it 
 | 401 `Access token required` | The client sent an ID token instead of the access token |
 | Signup returns 502 | Service-account secret wrong or roles missing (see users-service logs) |
 | Admin view visible but admin calls 403 | Should no longer happen: UI and API both require `admin` |
-| Login loops back to sign-in | Redirect URI / web origin on the `socialbook` client does not match the app origin |
+| Sign-in says "Password sign-in is not enabled" | `ENABLE_PASSWORD_LOGIN` is not `true` on the users service |
+| Sign-in fails with "Incorrect username or password" for a valid user | Direct Access Grants disabled on the `socialbook` client, or the user has required actions pending (e.g. verify email) |
+| GitHub returns to sign-in with "link expired" | The `sb_oauth` cookie was lost: `APP_URL` origin differs from the URL in the browser, or the flow took longer than 10 minutes |
+| GitHub sign-in fails with Keycloak "Invalid redirect uri" | `<app origin>/*` is missing from the `socialbook` client's redirect URIs |

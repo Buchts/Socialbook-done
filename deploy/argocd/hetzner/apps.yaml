@@ -43,6 +43,10 @@ spec:
         env:
           # The live Keycloak realm on this node (see docs/keycloak.md).
           KEYCLOAK_REALM: Userenter
+          # Public app origin, used for the GitHub sign-in redirect URI.
+          APP_URL: https://socialbook.204-168-223-99.nip.io
+          # Userenter has a GitHub identity provider with alias "github".
+          ENABLE_GITHUB_LOGIN: "true"
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook

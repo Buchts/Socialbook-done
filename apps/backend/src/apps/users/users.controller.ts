@@ -12,8 +12,18 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import {
+  appOrigin,
+  clearAuthCookie,
+  HANDOFF_COOKIE,
+  OAUTH_STATE_COOKIE,
+  readCookie,
+  setAuthCookie,
+} from '../../auth/auth-cookies';
 import { usernameFromPayload } from '../../auth/current-user';
 import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
 import { KeycloakAdminService } from '../../auth/keycloak-admin.service';
@@ -26,6 +36,7 @@ import {
   AdminUserStatusDto,
   LoginDto,
   ProfileImageDto,
+  RefreshTokenDto,
   SignupDto,
 } from '../../dto/app.dto';
 
@@ -104,6 +115,120 @@ export class UsersController {
       }
       this.logger.error(`Login failed: ${describeError(err)}`);
       throw new HttpException({ error: 'Login failed' }, HttpStatus.BAD_GATEWAY);
+    }
+  }
+
+  /** Sign-in options the web app should offer. */
+  @Get('login/providers')
+  loginProviders() {
+    return {
+      password: this.keycloakAuthService.passwordLoginEnabled,
+      github: this.keycloakAuthService.githubLoginEnabled,
+    };
+  }
+
+  @Post('login/refresh')
+  @HttpCode(HttpStatus.OK)
+  async refreshSession(@Body() body: RefreshTokenDto) {
+    const refreshToken = body?.refresh_token;
+    if (!refreshToken) {
+      throw new HttpException({ error: 'Missing refresh token' }, HttpStatus.BAD_REQUEST);
+    }
+    try {
+      return await this.keycloakAuthService.refresh(refreshToken);
+    } catch (err) {
+      if (
+        err instanceof KeycloakRequestError &&
+        (err.status === HttpStatus.UNAUTHORIZED || err.status === HttpStatus.BAD_REQUEST)
+      ) {
+        throw new HttpException({ error: 'Session expired' }, HttpStatus.UNAUTHORIZED);
+      }
+      this.logger.error(`Session refresh failed: ${describeError(err)}`);
+      throw new HttpException({ error: 'Session refresh failed' }, HttpStatus.BAD_GATEWAY);
+    }
+  }
+
+  @Post('login/logout')
+  @HttpCode(HttpStatus.OK)
+  async logout(@Body() body: RefreshTokenDto) {
+    if (body?.refresh_token) {
+      try {
+        await this.keycloakAuthService.logout(body.refresh_token);
+      } catch (err) {
+        // The session may already be gone; the client discards its tokens either way.
+        this.logger.warn(`Logout failed: ${describeError(err)}`);
+      }
+    }
+    return { ok: true };
+  }
+
+  /** Starts GitHub sign-in: Keycloak brokers GitHub without showing its own page. */
+  @Get('login/github')
+  githubLogin(@Req() req: Request, @Res() res: Response) {
+    const origin = appOrigin(req);
+    if (!this.keycloakAuthService.githubLoginEnabled) {
+      return res.redirect(`${origin}/?login_error=github_disabled`);
+    }
+    const secure = origin.startsWith('https://');
+    const { url, state, codeVerifier } = this.keycloakAuthService.createAuthorizationRequest(
+      `${origin}/api/login/github/callback`,
+      this.keycloakAuthService.githubIdpAlias,
+    );
+    setAuthCookie(res, OAUTH_STATE_COOKIE, `${state}.${codeVerifier}`, 600, secure);
+    return res.redirect(url);
+  }
+
+  @Get('login/github/callback')
+  async githubCallback(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Query('code') code?: string,
+    @Query('state') state?: string,
+    @Query('error') error?: string,
+  ) {
+    const origin = appOrigin(req);
+    const secure = origin.startsWith('https://');
+    const fail = (reason: string) => res.redirect(`${origin}/?login_error=${encodeURIComponent(reason)}`);
+
+    const stored = readCookie(req, OAUTH_STATE_COOKIE) || '';
+    clearAuthCookie(res, OAUTH_STATE_COOKIE, secure);
+    if (error) return fail(error === 'access_denied' ? 'cancelled' : 'github_failed');
+
+    const [expectedState, codeVerifier] = stored.split('.');
+    if (!code || !state || !expectedState || !codeVerifier || state !== expectedState) {
+      return fail('invalid_state');
+    }
+
+    try {
+      const tokens = await this.keycloakAuthService.exchangeAuthorizationCode(
+        code,
+        `${origin}/api/login/github/callback`,
+        codeVerifier,
+      );
+      if (!tokens.refresh_token) return fail('github_failed');
+      setAuthCookie(res, HANDOFF_COOKIE, tokens.refresh_token, 60, secure);
+      return res.redirect(`${origin}/dashboard?login=github`);
+    } catch (err) {
+      this.logger.error(`GitHub sign-in failed: ${describeError(err)}`);
+      return fail('github_failed');
+    }
+  }
+
+  /** Trades the one-time hand-off cookie from the callback for a session. */
+  @Post('login/github/session')
+  @HttpCode(HttpStatus.OK)
+  async githubSession(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const origin = appOrigin(req);
+    const refreshToken = readCookie(req, HANDOFF_COOKIE);
+    clearAuthCookie(res, HANDOFF_COOKIE, origin.startsWith('https://'));
+    if (!refreshToken) {
+      throw new HttpException({ error: 'No pending sign-in' }, HttpStatus.UNAUTHORIZED);
+    }
+    try {
+      return await this.keycloakAuthService.refresh(refreshToken);
+    } catch (err) {
+      this.logger.error(`GitHub session hand-off failed: ${describeError(err)}`);
+      throw new HttpException({ error: 'Sign-in expired, please try again' }, HttpStatus.UNAUTHORIZED);
     }
   }
 

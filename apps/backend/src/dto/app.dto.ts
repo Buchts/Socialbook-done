@@ -30,6 +30,12 @@ export class SignupDto {
   age?: number;
 }
 
+export class RefreshTokenDto {
+  @ApiProperty({ writeOnly: true })
+  @IsString()
+  refresh_token!: string;
+}
+
 export class LoginDto {
   @ApiProperty()
   @IsString()

@@ -6,6 +6,7 @@
   "license": "MIT",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "seed:classics": "node scripts/seed-classics.cjs",
     "test": "jest --runInBand --coverage"
   },
   "dependencies": {

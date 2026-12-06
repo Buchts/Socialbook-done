@@ -139,7 +139,7 @@ The feed uses a descending ObjectId cursor, a projection and a hard limit, so de
 
 ## Known limits and next steps
 
-- `apps/frontend/src/App.jsx` is still a large single component. Authentication (`auth/useKeycloakAuth.js`) and the API client (`api/client.js`) are separated; splitting views into components is the next step.
+- `apps/frontend/src/App.jsx` holds routing and state; pages live in `views/`, shared UI in `components/`, and the API client, session handling and formatting in `lib/`. The browser has no Keycloak dependency: sign-in goes through the users service (see [Keycloak](keycloak.md#login-and-token-refresh)).
 - Routing is duplicated between the Ingress and the Nginx template (see above).
 - Single MongoDB and RabbitMQ instances are availability limits.
 - `/api/internal/*` relies on a shared key and on not being routed publicly. A NetworkPolicy or the optional mesh (`deploy/transport-security`) would add network-level isolation.
