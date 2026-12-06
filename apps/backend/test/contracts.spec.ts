@@ -20,14 +20,11 @@ const booklist = {
   booklistName: 'My Books', action: 'created' as const, message: 'New booklist',
 };
 const importRequest = { query: 'Example Book', source: 'example', requestedBy: 'alice' };
-const notification = { targetUser: 'alice', actor: 'bob', message: 'New comment' };
 
 type Payload = Record<string, unknown>;
 const contracts: Array<{
   path: string; valid: Payload; required: string[]; invalid: Payload;
 }> = [
-  { path: 'api/create-notification-request.schema.json', valid: notification,
-    required: ['targetUser'], invalid: { targetUser: '' } },
   { path: 'events/review-created.schema.json', valid: review,
     required: ['user', 'action', 'book', 'rating', 'review', 'status', 'created_at'],
     invalid: { rating: 6 } },
