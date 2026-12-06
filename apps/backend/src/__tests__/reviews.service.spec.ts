@@ -112,3 +112,55 @@ describe('ReviewsService', () => {
     await expect(service.findById('507f1f77bcf86cd799439011')).resolves.toEqual({ id: '1' });
   });
 });
+
+describe('ReviewsService.searchBooks', () => {
+  const makeModel = (result: unknown) => {
+    const exec = jest.fn().mockResolvedValue(result);
+    return { aggregate: jest.fn(() => ({ exec })) };
+  };
+
+  it('maps the aggregation result into a catalog page', async () => {
+    const model = makeModel([
+      {
+        items: [{ title: 'Fear and Trembling', coverUrl: 'c.jpg', avgRating: 4.3, reviewCount: 3, genres: ['Philosophy'] }],
+        total: [{ count: 1 }],
+        genres: [{ _id: 'Philosophy', count: 1 }],
+      },
+    ]);
+    const service = new ReviewsService(model as any);
+
+    const result = await service.searchBooks({});
+
+    expect(result).toEqual({
+      items: [expect.objectContaining({ title: 'Fear and Trembling', coverUrl: 'c.jpg' })],
+      total: 1,
+      genres: ['Philosophy'],
+    });
+  });
+
+  it('returns an empty page when nothing matches', async () => {
+    const service = new ReviewsService(makeModel([]) as any);
+    await expect(service.searchBooks({ search: 'nothing' })).resolves.toEqual({ items: [], total: 0, genres: [] });
+  });
+
+  it('escapes regex characters and applies filters, sort and paging', async () => {
+    const model = makeModel([{ items: [], total: [], genres: [] }]);
+    const service = new ReviewsService(model as any);
+
+    await service.searchBooks({ search: ' Stranger (1942).* ', genre: 'Fiction', sort: 'rating', page: 3, limit: 10 });
+
+    const pipeline = (model.aggregate.mock.calls[0] as any[])[0] as any[];
+    const match = pipeline[0].$match;
+    expect(match.book).toEqual({ $regex: String.raw`Stranger \(1942\)\.\*`, $options: 'i' });
+    expect(new RegExp(match.book.$regex, 'i').test('The Stranger (1942).*')).toBe(true);
+    expect(new RegExp(match.book.$regex, 'i').test('The Stranger 1942')).toBe(false);
+    expect(match.genre).toEqual({ $regex: '^Fiction$', $options: 'i' });
+
+    const facet = pipeline.find((stage) => stage.$facet).$facet;
+    expect(facet.items).toEqual([
+      { $sort: { avgRating: -1, reviewCount: -1, title: 1 } },
+      { $skip: 20 },
+      { $limit: 10 },
+    ]);
+  });
+});

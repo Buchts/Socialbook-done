@@ -103,6 +103,8 @@ describe('HTTP failures across the five APIs', () => {
     ['Reviews rejects an out-of-range rating', 'POST', '/reviews', 400, true, {
       book: 'Dune', rating: 10, genre: 'Sci-Fi', review: 'A review',
     }],
+    ['Books rejects an unknown sort', 'GET', '/books?sort=random', 400, false],
+    ['Books rejects an oversized page', 'GET', '/books?limit=500', 400, false],
     ['Reviews returns 404 for a missing review', 'POST', '/reviews/missing/comments', 404, true, { message: 'Hello' }],
     ['Reviews returns 404 for a missing parent', 'POST', '/comments/missing/replies', 404, true, {
       message: 'Hello', reviewId: 'missing',

@@ -8,6 +8,7 @@ import { fetchProviders, githubLoginUrl, loginErrorMessage } from './lib/session
 import AdminView from './views/AdminView';
 import AuthScreen from './views/AuthScreen';
 import BooklistsView from './views/BooklistsView';
+import BooksView from './views/BooksView';
 import BookView from './views/BookView';
 import DashboardView from './views/DashboardView';
 import FriendsView from './views/FriendsView';
@@ -16,6 +17,7 @@ import ProfileView from './views/ProfileView';
 
 const DASHBOARD_PATH = '/dashboard';
 const BOOKLISTS_PATH = '/booklists';
+const BOOKS_PATH = '/books';
 const NOTICE_TIMEOUT_MS = 5000;
 const SESSION_CHECK_MS = 30_000;
 
@@ -184,6 +186,7 @@ const App = () => {
   const isFriendsView = path === '/friends';
   const isNotificationsView = path === '/notifications';
   const isBooklistsView = path === BOOKLISTS_PATH;
+  const isLibraryView = path === BOOKS_PATH;
   const isProfileView = Boolean(profileUsername);
   const isBookView = Boolean(bookTitle);
 
@@ -833,6 +836,7 @@ const App = () => {
       title: '',
       items: [
         { icon: 'home', label: 'Home', active: path === DASHBOARD_PATH, onClick: () => navigate(DASHBOARD_PATH) },
+        { icon: 'book', label: 'Books', active: isLibraryView, onClick: () => navigate(BOOKS_PATH) },
         { icon: 'list', label: 'Booklists', active: isBooklistsView, onClick: () => navigate(BOOKLISTS_PATH) },
       ],
     },
@@ -864,7 +868,13 @@ const App = () => {
   ];
 
   let page;
-  if (isNotificationsView) {
+  if (isLibraryView) {
+    page = {
+      title: 'Books',
+      subtitle: 'Browse every book reviewed on Socialbook, or find one to review first.',
+      body: <BooksView navigate={navigate} />,
+    };
+  } else if (isNotificationsView) {
     page = {
       title: 'Notifications',
       subtitle: 'Replies to your comments and updates to booklists you follow.',

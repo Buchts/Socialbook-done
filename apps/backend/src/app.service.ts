@@ -112,6 +112,13 @@ export class AppService {
     return { reviews: reviews.map((review) => this.toResponse(review)) };
   }
 
+  async getBooks(options: Parameters<ReviewsService['searchBooks']>[0]) {
+    const page = options.page ?? 1;
+    const limit = options.limit ?? 24;
+    const { items, total, genres } = await this.reviewsService.searchBooks({ ...options, page, limit });
+    return { books: items, total, page, limit, hasMore: page * limit < total, genres };
+  }
+
   async getBookDetails(book: string) {
     const reviews = await this.reviewsService.findByBook(book);
     const reviewIds = reviews

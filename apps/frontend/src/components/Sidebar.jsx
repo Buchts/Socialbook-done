@@ -17,9 +17,7 @@ const NavItem = ({ icon, label, active, onClick, disabled, badge }) => (
 
 export const Brand = () => (
   <div className="brand">
-    <span className="brand-mark" aria-hidden="true">
-      <Icon name="book" size={16} />
-    </span>
+    <img className="brand-logo" src="/logo.svg" alt="" width="30" height="30" />
     <span className="brand-name">Socialbook</span>
   </div>
 );

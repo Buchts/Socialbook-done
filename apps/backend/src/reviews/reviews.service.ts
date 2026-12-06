@@ -3,6 +3,26 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types, isObjectIdOrHexString } from 'mongoose';
 import { Review, ReviewDocument } from './review.schema';
 
+export type BookSort = 'popular' | 'rating' | 'recent' | 'title';
+
+export type BookSummary = {
+  title: string;
+  coverUrl: string | null;
+  avgRating: number | null;
+  reviewCount: number;
+  genres: string[];
+  lastActivity: Date | null;
+};
+
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const BOOK_SORTS: Record<BookSort, Record<string, 1 | -1>> = {
+  popular: { reviewCount: -1, avgRating: -1, title: 1 },
+  rating: { avgRating: -1, reviewCount: -1, title: 1 },
+  recent: { lastActivity: -1, title: 1 },
+  title: { title: 1 },
+};
+
 export type ReviewPayload = {
   user?: string;
   book?: string;
@@ -45,6 +65,70 @@ export class ReviewsService {
   async findByBook(book: string): Promise<Review[]> {
     if (!book) return [];
     return this.reviewModel.find({ book }).sort({ created_at: -1 }).lean().exec();
+  }
+
+  /**
+   * Catalog of distinct books built from reviews: one entry per title with the
+   * most recent cover, average rating, review count and genres.
+   */
+  async searchBooks(options: { search?: string; genre?: string; sort?: BookSort; page?: number; limit?: number }) {
+    const { search, genre, sort = 'popular', page = 1, limit = 24 } = options;
+    const match: Record<string, unknown> = {};
+    if (search?.trim()) match.book = { $regex: escapeRegex(search.trim()), $options: 'i' };
+    if (genre?.trim()) match.genre = { $regex: `^${escapeRegex(genre.trim())}$`, $options: 'i' };
+
+    const [result] = await this.reviewModel.aggregate<{
+      items: BookSummary[];
+      total: { count: number }[];
+      genres: { _id: string; count: number }[];
+    }>([
+      { $match: match },
+      { $sort: { created_at: -1 } },
+      {
+        $group: {
+          _id: '$book',
+          covers: { $push: '$coverUrl' },
+          avgRating: { $avg: '$rating' },
+          reviewCount: { $sum: 1 },
+          genres: { $addToSet: '$genre' },
+          lastActivity: { $max: '$created_at' },
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          title: '$_id',
+          coverUrl: {
+            $ifNull: [
+              { $first: { $filter: { input: '$covers', cond: { $gt: [{ $strLenCP: { $ifNull: ['$$this', ''] } }, 0] } } } },
+              null,
+            ],
+          },
+          avgRating: { $round: ['$avgRating', 1] },
+          reviewCount: 1,
+          genres: { $filter: { input: '$genres', cond: { $gt: [{ $strLenCP: { $ifNull: ['$$this', ''] } }, 0] } } },
+          lastActivity: 1,
+        },
+      },
+      {
+        $facet: {
+          items: [{ $sort: BOOK_SORTS[sort] }, { $skip: (page - 1) * limit }, { $limit: limit }],
+          total: [{ $count: 'count' }],
+          genres: [
+            { $unwind: '$genres' },
+            { $group: { _id: '$genres', count: { $sum: 1 } } },
+            { $sort: { count: -1, _id: 1 } },
+            { $limit: 12 },
+          ],
+        },
+      },
+    ]).exec();
+
+    return {
+      items: result?.items ?? [],
+      total: result?.total[0]?.count ?? 0,
+      genres: (result?.genres ?? []).map((entry) => entry._id),
+    };
   }
 
   async findById(reviewId: string) {

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Socialbook">
+  <title>Socialbook</title>
+  <rect width="64" height="64" rx="14" fill="#141416"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="13.25" fill="none" stroke="#2f2f35" stroke-width="1.5"/>
+  <!-- A smiling baby, drawn upright and turned upside down -->
+  <g transform="rotate(180 32 32)">
+    <circle cx="12.5" cy="35" r="4.5" fill="#e9e4d8"/>
+    <circle cx="51.5" cy="35" r="4.5" fill="#e9e4d8"/>
+    <circle cx="32" cy="35" r="19" fill="#e9e4d8"/>
+    <path d="M29 16.5c-1.5-5 3-8.5 6.5-6 2.2 1.6 1 4.6-1.4 4.2" fill="none" stroke="#e9e4d8" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M22.8 31.2q2.6-3 5.2 0M36 31.2q2.6-3 5.2 0" fill="none" stroke="#141416" stroke-width="2.4" stroke-linecap="round"/>
+    <circle cx="21.5" cy="39.5" r="3" fill="#c98f86" opacity="0.55"/>
+    <circle cx="42.5" cy="39.5" r="3" fill="#c98f86" opacity="0.55"/>
+    <path d="M30.6 36.6q1.4 1.2 2.8 0" fill="none" stroke="#141416" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M25.5 41q6.5 8.5 13 0z" fill="#141416"/>
+    <path d="M28.6 44.6q3.4 2.4 6.8 0" fill="none" stroke="#c98f86" stroke-width="1.6" stroke-linecap="round"/>
+  </g>
+</svg>
