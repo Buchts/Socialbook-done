@@ -7,9 +7,8 @@ import {
   Param,
   Post,
   Req,
-  UseGuards,
 } from '@nestjs/common';
-import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
+import { RequireAppRoles } from '../../auth/roles.decorator';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { validateAgainstSchema } from '../../schema/schema-validator';
 
@@ -31,7 +30,7 @@ type CreateNotificationDto = {
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Get('notifications')
   async listNotifications(@Req() req: AuthRequest) {
     const ownerId =
@@ -43,7 +42,7 @@ export class NotificationsController {
     return { notifications };
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Post('notifications/:notificationId/read')
   async markNotificationRead(
     @Param('notificationId') notificationId: string,

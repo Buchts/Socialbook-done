@@ -7,11 +7,9 @@ import {
   Param,
   Post,
   Req,
-  UseGuards,
 } from '@nestjs/common';
 import { AppService } from '../../app.service';
-import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
-import { QueueService } from '../../queue/queue.service';
+import { RequireAdminRole, RequireAppRoles } from '../../auth/roles.decorator';
 import {
   BookReviewDto,
   CommentDto,
@@ -26,30 +24,27 @@ type AuthRequest = {
 
 @Controller()
 export class ReviewsController {
-  constructor(
-    private readonly appService: AppService,
-    private readonly queueService: QueueService,
-  ) {}
+  constructor(private readonly appService: AppService) {}
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Get('feed')
   async getFeed() {
     return this.appService.getFeed();
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Get('shelf')
   getShelf() {
     return this.appService.getShelf();
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Get('recommendations')
   getRecommendations() {
     return this.appService.getRecommendations();
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Get('reviews')
   async getReviews() {
     return this.appService.getReviews();
@@ -64,7 +59,7 @@ export class ReviewsController {
     return this.appService.getBookDetails(decoded);
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Post('books/:book/reviews')
   async addBookReview(
     @Param('book') book: string,
@@ -93,7 +88,7 @@ export class ReviewsController {
     });
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Post('reviews')
   async createReview(@Body() body: CreateReviewDto) {
     if (!this.appService.hasRequiredReviewFields(body)) {
@@ -103,7 +98,7 @@ export class ReviewsController {
     return this.appService.addReview(body);
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Post('reviews/:reviewId/comments')
   async addReviewComment(
     @Param('reviewId') reviewId: string,
@@ -125,7 +120,7 @@ export class ReviewsController {
     return updated;
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Post('comments/:commentId/replies')
   async addCommentReply(
     @Param('commentId') commentId: string,
@@ -152,17 +147,17 @@ export class ReviewsController {
     return created;
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAdminRole()
   @Post('imports')
   async requestImport(@Body() body: ImportDto) {
     if (!body?.query) {
       throw new HttpException({ error: 'Missing import query' }, HttpStatus.BAD_REQUEST);
     }
-    await this.queueService.enqueueImport({
-      query: body.query,
-      source: body.source,
-    });
-    return { ok: true };
+    // Enable imports once the queue can confirm job admission.
+    throw new HttpException(
+      { error: 'Import queue admission is unavailable' },
+      HttpStatus.SERVICE_UNAVAILABLE,
+    );
   }
 
   @Get('health')

@@ -9,19 +9,14 @@ import {
   Post,
   Query,
   Req,
-  UseGuards,
 } from '@nestjs/common';
-import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
+import { RequireAdminRole, RequireAppRoles } from '../../auth/roles.decorator';
 import { KeycloakAdminService } from '../../auth/keycloak-admin.service';
-import { Roles } from '../../auth/roles.decorator';
-import { RolesGuard } from '../../auth/roles.guard';
 import { ProfilesService } from '../../profiles/profiles.service';
 import {
   AdminUserStatusDto,
   ProfileImageDto,
 } from '../../dto/app.dto';
-
-const ADMIN_ROLE = 'admin';
 
 type AuthRequest = {
   user?: Record<string, unknown>;
@@ -65,7 +60,7 @@ export class UsersController {
     }
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Post('profile/image')
   async updateProfileImage(@Body() body: ProfileImageDto, @Req() req: AuthRequest) {
     const ownerId =
@@ -80,7 +75,7 @@ export class UsersController {
     return { ok: true, profile: updated };
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Get('users')
   async searchUsers(@Query('search') search?: string) {
     if (!search) {
@@ -90,8 +85,7 @@ export class UsersController {
     return { users };
   }
 
-  @UseGuards(KeycloakAuthGuard, RolesGuard)
-  @Roles(ADMIN_ROLE)
+  @RequireAdminRole()
   @Post('admin/users/:username/enabled')
   async setUserEnabled(
     @Param('username') username: string,
@@ -107,8 +101,7 @@ export class UsersController {
     return { ok: true };
   }
 
-  @UseGuards(KeycloakAuthGuard, RolesGuard)
-  @Roles(ADMIN_ROLE)
+  @RequireAdminRole()
   @Delete('admin/users/:username')
   async deleteUser(@Param('username') username: string) {
     if (!username) {

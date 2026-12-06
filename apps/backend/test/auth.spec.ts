@@ -20,16 +20,28 @@ class ExampleController {
   @Roles('admin')
   adminOnly() {}
 
+  @Roles('user', 'admin')
+  appRoles() {}
+
   publicEndpoint() {}
+}
+
+@Roles('user')
+class ControllerWithDefaultRole {
+  defaultEndpoint() {}
+
+  @Roles('admin')
+  adminOnly() {}
 }
 
 function makeContext(
   request: Record<string, unknown>,
   handler = ExampleController.prototype.adminOnly,
+  controller: new () => object = ExampleController,
 ): ExecutionContext {
   return {
     getHandler: () => handler,
-    getClass: () => ExampleController,
+    getClass: () => controller,
     switchToHttp: () => ({
       getRequest: () => request,
     }),
@@ -73,6 +85,15 @@ describe('Authentication and authorization', () => {
       expect(guard.canActivate(context)).toBe(true);
     });
 
+    it.each(['user', 'admin'])('allows realm %s for an ordinary endpoint', (role) => {
+      const context = makeContext(
+        { user: { realm_access: { roles: [role] } } },
+        ExampleController.prototype.appRoles,
+      );
+
+      expect(guard.canActivate(context)).toBe(true);
+    });
+
     it('rejects a regular user from an admin endpoint', () => {
       const context = makeContext({
         user: { realm_access: { roles: ['user'] } },
@@ -87,44 +108,106 @@ describe('Authentication and authorization', () => {
         .toThrow(ForbiddenException);
     });
 
-    it('accepts an admin role from the configured client', () => {
+    it.each(['socialbook', 'unrelated'])('rejects admin from client %s', (client) => {
       const context = makeContext({
         user: {
           resource_access: {
-            socialbook: { roles: ['admin'] },
+            [client]: { roles: ['admin'] },
           },
+        },
+      });
+
+      expect(() => guard.canActivate(context)).toThrow(ForbiddenException);
+    });
+
+    it('rejects client-only user from an ordinary endpoint', () => {
+      const context = makeContext(
+        {
+          user: {
+            resource_access: { socialbook: { roles: ['user'] } },
+          },
+        },
+        ExampleController.prototype.appRoles,
+      );
+
+      expect(() => guard.canActivate(context)).toThrow(ForbiddenException);
+    });
+
+    it.each([
+      ['absent realm_access', {}],
+      ['null realm_access', { realm_access: null }],
+      ['string realm_access', { realm_access: 'admin' }],
+      ['array realm_access', { realm_access: [{ roles: ['admin'] }] }],
+      ['absent roles', { realm_access: {} }],
+      ['null roles', { realm_access: { roles: null } }],
+      ['empty roles', { realm_access: { roles: [] } }],
+      ['string roles', { realm_access: { roles: 'admin' } }],
+      ['object roles', { realm_access: { roles: { admin: true } } }],
+      ['mixed roles', { realm_access: { roles: ['admin', 1] } }],
+    ])('rejects %s after authentication', (_description, user) => {
+      expect(() => guard.canActivate(makeContext({ user }))).toThrow(ForbiddenException);
+    });
+
+    it.each(['ADMIN', 'realm-admin', 'real-admin'])('rejects realm role %s as admin', (role) => {
+      const context = makeContext({ user: { realm_access: { roles: [role] } } });
+
+      expect(() => guard.canActivate(context)).toThrow(ForbiddenException);
+    });
+
+    it('allows realm admin alongside unrelated roles', () => {
+      const context = makeContext({
+        user: {
+          realm_access: { roles: ['offline_access', 'admin'] },
+          resource_access: { unrelated: { roles: ['other'] } },
         },
       });
 
       expect(guard.canActivate(context)).toBe(true);
     });
 
-    it('rejects roles from an unrelated client', () => {
+    it('rejects role claims outside the authenticated principal', () => {
+      const realm_access = { roles: ['admin'] };
       const context = makeContext({
-        user: {
-          resource_access: {
-            unrelated: { roles: ['admin'] },
-          },
-        },
+        user: {},
+        body: { realm_access },
+        headers: { realm_access },
       });
 
-      expect(() => guard.canActivate(context))
-        .toThrow(ForbiddenException);
+      expect(() => guard.canActivate(context)).toThrow(ForbiddenException);
     });
 
-    it('rejects client roles when no client ID is configured', () => {
-      delete process.env.KEYCLOAK_PUBLIC_CLIENT_ID;
+    it('uses the controller policy when the handler has none', () => {
+      const handler = ControllerWithDefaultRole.prototype.defaultEndpoint;
+      const context = makeContext(
+        { user: { realm_access: { roles: ['user'] } } },
+        handler,
+        ControllerWithDefaultRole,
+      );
+      const withoutRole = makeContext(
+        { user: { realm_access: { roles: [] } } },
+        handler,
+        ControllerWithDefaultRole,
+      );
 
-      const context = makeContext({
-        user: {
-          resource_access: {
-            socialbook: { roles: ['admin'] },
-          },
-        },
-      });
+      expect(guard.canActivate(context)).toBe(true);
+      expect(() => guard.canActivate(withoutRole)).toThrow(ForbiddenException);
+    });
 
-      expect(() => guard.canActivate(context))
-        .toThrow(ForbiddenException);
+    it('uses handler policy instead of the controller policy when both exist', () => {
+      const handler = ControllerWithDefaultRole.prototype.adminOnly;
+      const admin = makeContext(
+        { user: { realm_access: { roles: ['admin'] } } },
+        handler,
+        ControllerWithDefaultRole,
+      );
+      const user = makeContext(
+        { user: { realm_access: { roles: ['user'] } } },
+        handler,
+        ControllerWithDefaultRole,
+      );
+
+      expect(guard.canActivate(admin)).toBe(true);
+      expect(() => guard.canActivate(user)).toThrow(ForbiddenException);
     });
   });
 

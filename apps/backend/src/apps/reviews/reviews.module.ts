@@ -6,6 +6,7 @@ import { DatabaseModule } from '../../database/database.module';
 import { QueueModule } from '../../queue/queue.module';
 import { ReviewsModule } from '../../reviews/reviews.module';
 import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
+import { RolesGuard } from '../../auth/roles.guard';
 import { ReviewsController } from './reviews.controller';
 
 @Module({
@@ -17,6 +18,6 @@ import { ReviewsController } from './reviews.controller';
     QueueModule,
   ],
   controllers: [ReviewsController],
-  providers: [AppService, KeycloakAuthGuard],
+  providers: [AppService, KeycloakAuthGuard, RolesGuard],
 })
 export class ReviewsApiModule {}

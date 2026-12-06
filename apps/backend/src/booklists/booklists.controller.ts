@@ -9,9 +9,8 @@ import {
   Post,
   Query,
   Req,
-  UseGuards,
 } from '@nestjs/common';
-import { KeycloakAuthGuard } from '../auth/keycloak.guard';
+import { RequireAppRoles } from '../auth/roles.decorator';
 import { BooklistsService } from './booklists.service';
 
 type CreateBooklistPayload = {
@@ -62,7 +61,7 @@ export class BooklistsController {
     return { booklists: lists };
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Post('booklists')
   async createBooklist(@Body() body: CreateBooklistPayload, @Req() req: AuthRequest) {
     const ownerId = (req.user?.preferred_username as string) || (req.user?.username as string);
@@ -85,7 +84,7 @@ export class BooklistsController {
     return { items };
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Post('booklists/:booklistId/items')
   async addBooklistItem(
     @Param('booklistId') booklistId: string,
@@ -106,7 +105,7 @@ export class BooklistsController {
     return item;
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Delete('booklists/:booklistId')
   async deleteBooklist(@Param('booklistId') booklistId: string, @Req() req: AuthRequest) {
     const ownerId = (req.user?.preferred_username as string) || (req.user?.username as string);

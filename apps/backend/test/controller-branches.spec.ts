@@ -81,8 +81,7 @@ describe('ReviewsController business branches', () => {
     addBookReview: jest.fn(), addReviewComment: jest.fn(), addReplyToComment: jest.fn(),
     getBookDetails: jest.fn(), hasRequiredReviewFields: jest.fn(), addReview: jest.fn(),
   };
-  const queue = { enqueueImport: jest.fn() };
-  const controller = new ReviewsController(app as never, queue as never);
+  const controller = new ReviewsController(app as never);
   const review = { rating: 4, review: 'Good book', genre: 'Fantasy' };
   const reply = { reviewId: 'r1', message: 'A reply' };
 
@@ -142,12 +141,13 @@ describe('ReviewsController business branches', () => {
   });
   it('rejects empty import queries', async () => {
     await expectStatus(controller.requestImport({ query: '' }), 400, 'Missing import query');
-    expect(queue.enqueueImport).not.toHaveBeenCalled();
   });
-  it('passes a valid import request to the queue', async () => {
-    queue.enqueueImport.mockResolvedValueOnce(undefined);
-    await expect(controller.requestImport({ query: 'Book', source: 'catalog' })).resolves.toEqual({ ok: true });
-    expect(queue.enqueueImport).toHaveBeenCalledWith({ query: 'Book', source: 'catalog' });
+  it('does not acknowledge an import until queue admission can be confirmed', async () => {
+    await expectStatus(
+      controller.requestImport({ query: 'Book', source: 'catalog' }),
+      503,
+      'Import queue admission is unavailable',
+    );
   });
   it('requests book details using the decoded title', async () => {
     app.getBookDetails.mockResolvedValueOnce({ book: 'Test Book', reviews: [] });

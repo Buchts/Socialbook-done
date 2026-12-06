@@ -3,7 +3,6 @@ import { getKeycloak } from './keycloak';
 import { hasKeycloakConfig } from './keycloak-config';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-const ADMIN_ROLES = ['realm-admin', 'real-admin', 'admin'];
 const apiUrl = (path) => {
   const base = API_BASE.endsWith('/') ? API_BASE.slice(0, -1) : API_BASE;
   return `${base}${path}`;
@@ -66,29 +65,6 @@ const authFetch = async (path, token, options = {}) => {
     throw new Error(message || `Request failed: ${response.status}`);
   }
   return response.json();
-};
-
-const decodeTokenPayload = (token) => {
-  if (!token) return null;
-  const parts = token.split('.');
-  if (parts.length < 2) return null;
-  try {
-    const payload = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'));
-    return JSON.parse(payload);
-  } catch {
-    return null;
-  }
-};
-
-const getTokenRoles = (token) => {
-  const payload = decodeTokenPayload(token);
-  if (!payload) return [];
-  const realmRoles = payload.realm_access?.roles || [];
-  const resourceAccess = payload.resource_access || {};
-  const resourceRoles = Object.values(resourceAccess).flatMap(
-    (entry) => entry?.roles || [],
-  );
-  return Array.from(new Set([...realmRoles, ...resourceRoles]));
 };
 
 const getPathname = (value) => {
@@ -1133,7 +1109,11 @@ const App = () => {
         ),
       )
     : [];
-  const isAdmin = getTokenRoles(getActiveToken()).some((role) => ADMIN_ROLES.includes(role));
+  const realmRoles = getActiveToken() ? getKeycloak().tokenParsed?.realm_access?.roles : undefined;
+  const isAdmin =
+    Array.isArray(realmRoles) &&
+    realmRoles.every((role) => typeof role === 'string') &&
+    realmRoles.includes('admin');
   const rootClassName = isAdmin ? 'admin-mode' : '';
 
   return (

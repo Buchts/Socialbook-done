@@ -7,9 +7,8 @@ import {
   Param,
   Post,
   Req,
-  UseGuards,
 } from '@nestjs/common';
-import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
+import { RequireAppRoles } from '../../auth/roles.decorator';
 import { FriendsService } from '../../friends/friends.service';
 import { FriendDto } from '../../dto/app.dto';
 import { BooklistsClientService } from './booklists-client.service';
@@ -25,7 +24,7 @@ export class SocialController {
     private readonly booklistsClientService: BooklistsClientService,
   ) {}
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Get('friends')
   async listFriends(@Req() req: AuthRequest) {
     const ownerId =
@@ -37,7 +36,7 @@ export class SocialController {
     return { friends };
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Post('friends')
   async addFriend(@Body() body: FriendDto, @Req() req: AuthRequest) {
     const ownerId =
@@ -55,7 +54,7 @@ export class SocialController {
     return { ok: true, friend };
   }
 
-  @UseGuards(KeycloakAuthGuard)
+  @RequireAppRoles()
   @Get('friends/:friendId/booklists')
   async getFriendBooklists(@Param('friendId') friendId: string) {
     if (!friendId) {

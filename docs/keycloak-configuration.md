@@ -44,6 +44,18 @@ Configure an Audience mapper in the socialbook dedicated client scope.
 
 The admin role must not be assigned by default.
 
+Protected application operations accept either exact realm role. Account
+enable/disable, account deletion and catalog imports require the exact realm
+role `admin`. Backend guards verify the JWT before checking
+`realm_access.roles`. An absent or malformed role claim is treated as having
+no application roles. Missing or invalid authentication returns 401, and
+insufficient roles on a verified token return 403. The frontend uses the same
+realm admin role to display administrative controls.
+
+Catalog import requests from realm administrators return 503 while the queue
+cannot confirm job admission. Administrative target protection and
+service-account write verification are scheduled for Phase 3.4.4.
+
 Newly registered users inherit the user realm role through
 the default-roles-userenter composite role.
 
@@ -92,7 +104,7 @@ token type and authorized party, and reject invalid tokens.
 - Stable user identifier: JWT sub
 - Expected signing algorithm: RS256
 - Expected API audience: socialbook-api
-- Application authorization: realm roles
+- Application authorization: exact `user` and `admin` realm roles
 
 ## Security
 
@@ -118,7 +130,7 @@ Deployed communications must follow the strict TLS policy.
 
 ## Outstanding work
 
-- Strict realm-role authorization and resource ownership
+- Resource ownership and operation-specific authorization beyond the realm role
 - Stable subject identifiers throughout application data
 - Administrative write-permission verification
 - Two-account authorization and isolation tests
