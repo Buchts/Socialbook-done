@@ -6,8 +6,8 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://socialbook-git-source.argocd.svc.cluster.local/socialbook.git
-    targetRevision: rollout
+    repoURL: https://github.com/a-l-a-z-a-r/Socialbook-done.git
+    targetRevision: main
     path: deploy/argocd/hetzner
     directory:
       recurse: false

@@ -6,20 +6,16 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://socialbook-git-source.argocd.svc.cluster.local/socialbook.git
-    targetRevision: rollout
+    repoURL: https://github.com/a-l-a-z-a-r/Socialbook-done.git
+    targetRevision: main
     path: deploy/backend/chart
     helm:
       releaseName: socialbook-reviews
       valueFiles: [../values/reviews.yaml]
       valuesObject:
-        image:
-          repository: docker.io/library/socialbook-hetzner-reviews
-          tag: "6ae8c4f751ea"
-          pullPolicy: IfNotPresent
         env:
+          # The live Keycloak realm on this node (see docs/keycloak.md).
           KEYCLOAK_REALM: Userenter
-          BACKEND_IMAGE_TAG: "6ae8c4f751ea"
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook
@@ -37,20 +33,16 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://socialbook-git-source.argocd.svc.cluster.local/socialbook.git
-    targetRevision: rollout
+    repoURL: https://github.com/a-l-a-z-a-r/Socialbook-done.git
+    targetRevision: main
     path: deploy/backend/chart
     helm:
       releaseName: socialbook-users
       valueFiles: [../values/users.yaml]
       valuesObject:
-        image:
-          repository: docker.io/library/socialbook-hetzner-users
-          tag: "6ae8c4f751ea"
-          pullPolicy: IfNotPresent
         env:
+          # The live Keycloak realm on this node (see docs/keycloak.md).
           KEYCLOAK_REALM: Userenter
-          BACKEND_IMAGE_TAG: "6ae8c4f751ea"
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook
@@ -68,20 +60,16 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://socialbook-git-source.argocd.svc.cluster.local/socialbook.git
-    targetRevision: rollout
+    repoURL: https://github.com/a-l-a-z-a-r/Socialbook-done.git
+    targetRevision: main
     path: deploy/backend/chart
     helm:
       releaseName: socialbook-social
       valueFiles: [../values/social.yaml]
       valuesObject:
-        image:
-          repository: docker.io/library/socialbook-hetzner-social
-          tag: "6ae8c4f751ea"
-          pullPolicy: IfNotPresent
         env:
+          # The live Keycloak realm on this node (see docs/keycloak.md).
           KEYCLOAK_REALM: Userenter
-          BACKEND_IMAGE_TAG: "6ae8c4f751ea"
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook
@@ -99,20 +87,16 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://socialbook-git-source.argocd.svc.cluster.local/socialbook.git
-    targetRevision: rollout
+    repoURL: https://github.com/a-l-a-z-a-r/Socialbook-done.git
+    targetRevision: main
     path: deploy/backend/chart
     helm:
       releaseName: socialbook-notifications
       valueFiles: [../values/notifications.yaml]
       valuesObject:
-        image:
-          repository: docker.io/library/socialbook-hetzner-notifications
-          tag: "6ae8c4f751ea"
-          pullPolicy: IfNotPresent
         env:
+          # The live Keycloak realm on this node (see docs/keycloak.md).
           KEYCLOAK_REALM: Userenter
-          BACKEND_IMAGE_TAG: "6ae8c4f751ea"
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook
@@ -130,20 +114,16 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://socialbook-git-source.argocd.svc.cluster.local/socialbook.git
-    targetRevision: rollout
+    repoURL: https://github.com/a-l-a-z-a-r/Socialbook-done.git
+    targetRevision: main
     path: deploy/backend/chart
     helm:
       releaseName: socialbook-booklists
       valueFiles: [../values/booklists.yaml]
       valuesObject:
-        image:
-          repository: docker.io/library/socialbook-hetzner-booklists
-          tag: "6ae8c4f751ea"
-          pullPolicy: IfNotPresent
         env:
+          # The live Keycloak realm on this node (see docs/keycloak.md).
           KEYCLOAK_REALM: Userenter
-          BACKEND_IMAGE_TAG: "6ae8c4f751ea"
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook
@@ -161,18 +141,13 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://socialbook-git-source.argocd.svc.cluster.local/socialbook.git
-    targetRevision: rollout
+    repoURL: https://github.com/a-l-a-z-a-r/Socialbook-done.git
+    targetRevision: main
     path: deploy/frontend
     helm:
       releaseName: socialbook-frontend
       valuesObject:
         replicaCount: 1
-        rolloutId: "6ae8c4f751ea"
-        image:
-          repository: docker.io/library/socialbook-hetzner-frontend
-          tag: "6ae8c4f751ea"
-          pullPolicy: IfNotPresent
         env:
           VITE_KEYCLOAK_REALM: Userenter
   destination:
@@ -192,8 +167,8 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://socialbook-git-source.argocd.svc.cluster.local/socialbook.git
-    targetRevision: rollout
+    repoURL: https://github.com/a-l-a-z-a-r/Socialbook-done.git
+    targetRevision: main
     path: deploy/data
   destination:
     server: https://kubernetes.default.svc
@@ -212,8 +187,8 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: http://socialbook-git-source.argocd.svc.cluster.local/socialbook.git
-    targetRevision: rollout
+    repoURL: https://github.com/a-l-a-z-a-r/Socialbook-done.git
+    targetRevision: main
     path: deploy/ingress
   destination:
     server: https://kubernetes.default.svc
