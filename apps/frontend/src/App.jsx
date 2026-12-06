@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { getKeycloak } from './keycloak';
 import { hasKeycloakConfig } from './keycloak-config';
+import {
+  getSearchBranch,
+  publicDisplayName,
+  publicProfilePath,
+  startDiscoverySearch,
+} from './discovery-search';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api';
 const apiUrl = (path) => {
@@ -33,22 +39,25 @@ const initializeAuth = () => {
 const refreshAccessToken = async () => {
   const keycloak = getKeycloak();
   if (!keycloak.authenticated || !keycloak.token) {
-    throw new Error('Sign in to continue.');
+    throw Object.assign(new Error('Sign in to continue.'), { status: 401 });
   }
   try {
     await keycloak.updateToken(30);
   } catch {
     keycloak.clearToken();
-    throw new Error('Session expired. Please sign in again.');
+    throw Object.assign(new Error('Session expired. Please sign in again.'), { status: 401 });
   }
   if (!keycloak.authenticated || !keycloak.token) {
-    throw new Error('Session expired. Please sign in again.');
+    throw Object.assign(new Error('Session expired. Please sign in again.'), { status: 401 });
   }
   return keycloak.token;
 };
 
-const fetchWithToken = async (path, token, options = {}) => {
+const fetchWithToken = async (path, token, { session, ...options } = {}) => {
   const freshToken = token ? await refreshAccessToken() : null;
+  if (session !== undefined && activeSession() !== session) {
+    throw Object.assign(new Error('Session changed. Please sign in again.'), { status: 401 });
+  }
   return fetch(apiUrl(path), {
     ...options,
     headers: {
@@ -79,6 +88,24 @@ const booklistError = (error, fallback) => {
   if (error.status === 403) return 'Your account does not have permission for this action.';
   if (error.status === 404) return 'This booklist is unavailable.';
   return fallback;
+};
+
+const profileError = (error, fallback) => {
+  if (error.status === 401) return 'Sign in again to update your profile image.';
+  if (error.status === 403) return 'Your account does not have permission to update a profile image.';
+  if (error.status === 404) return 'This profile is unavailable.';
+  if (error.status === 502) return 'The identity service could not provide this profile.';
+  if (error.status === 503) return 'The profile service is temporarily unavailable. Try again shortly.';
+  return fallback;
+};
+
+const activeSession = () => {
+  if (!hasKeycloakConfig()) return '';
+  const keycloak = getKeycloak();
+  const session = keycloak.authenticated && keycloak.tokenParsed;
+  return typeof session?.sub === 'string' && session.sub
+    ? JSON.stringify([session.sub, session.sid ?? ''])
+    : '';
 };
 
 const getPathname = (value) => {
@@ -146,13 +173,14 @@ const formatRefreshTime = (value) => {
 
 const App = () => {
   const canvasRef = useRef(null);
+  const searchRevision = useRef(0);
   const [authState, setAuthState] = useState({ loading: true, authenticated: false });
   const [profile, setProfile] = useState(null);
   const [authError, setAuthError] = useState('');
   const [feed, setFeed] = useState([]);
   const [feedSource, setFeedSource] = useState('feed');
   const [path, setPath] = useState(window.location.pathname);
-  const [profileState, setProfileState] = useState({ loading: false, error: '', data: null });
+  const [profileState, setProfileState] = useState(null);
   const [booklists, setBooklists] = useState([]);
   const [booklistCollectionError, setBooklistCollectionError] = useState('');
   const [booklistsRevision, setBooklistsRevision] = useState(0);
@@ -168,8 +196,8 @@ const App = () => {
   const [booklistForm, setBooklistForm] = useState(EMPTY_BOOKLIST_FORM);
   const [profileImageForm, setProfileImageForm] = useState('');
   const [profileImageState, setProfileImageState] = useState({ loading: false, error: '', success: false });
-  const [searchResults, setSearchResults] = useState({ booklists: [], users: [] });
-  const [searchState, setSearchState] = useState({ loading: false, error: '' });
+  const [searchResults, setSearchResults] = useState(null);
+  const [searchSession, setSearchSession] = useState('');
   const [bookState, setBookState] = useState({ loading: false, error: '', data: null });
   const [bookReviewForm, setBookReviewForm] = useState({
     rating: '',
@@ -191,7 +219,7 @@ const App = () => {
   const [commentState, setCommentState] = useState({ loading: false, error: '' });
   const [replyDrafts, setReplyDrafts] = useState({});
   const [replyState, setReplyState] = useState({ loading: false, error: '' });
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchInput, setSearchInput] = useState({ value: '', revision: 0 });
   const [expandedItems, setExpandedItems] = useState(() => new Set());
 
   useEffect(() => {
@@ -284,11 +312,20 @@ const App = () => {
   };
 
   const getActiveToken = () => {
+    if (!hasKeycloakConfig()) return undefined;
     const keycloak = getKeycloak();
     return keycloak.authenticated ? keycloak.token : undefined;
   };
+  const setSearchQuery = (value) => {
+    searchRevision.current += 1;
+    setSearchInput({ value, revision: searchRevision.current });
+    setSearchResults(null);
+  };
+  const searchQuery = searchInput.value.trim();
+  const searchKey = JSON.stringify([searchSession, searchInput.revision]);
   const profileMatch = path.match(/^\/profile\/([^/]+)$/);
   const profileUsername = profileMatch ? decodeURIComponent(profileMatch[1]) : '';
+  const currentProfile = profileState?.username === profileUsername ? profileState : null;
   const bookMatch = path.match(/^\/book\/(.+)$/);
   const bookTitle = bookMatch ? decodeURIComponent(bookMatch[1]) : '';
   const isFriendsView = path === '/friends';
@@ -310,9 +347,21 @@ const App = () => {
 
     let active = true;
     const keycloak = getKeycloak();
+    const syncSession = () => {
+      if (!active) return;
+      setSearchSession(activeSession());
+      const { preferred_username: preferredUsername, username: fallbackUsername } = keycloak.tokenParsed || {};
+      const username = [preferredUsername, fallbackUsername]
+        .find((handle) => typeof handle === 'string' && handle.trim());
+      setProfile((current) => current?.username === username ? current : { username });
+    };
     const endSession = () => {
       if (!active) return;
       setProfile(null);
+      setProfileImageForm('');
+      setProfileImageState({ loading: false, error: '', success: false });
+      setSearchSession('');
+      setSearchQuery('');
       setFeed([]);
       setBooklists([]);
       setBooklistCollectionError('');
@@ -325,6 +374,8 @@ const App = () => {
       setAuthState({ loading: false, authenticated: false });
       setAuthError('Session ended. Please sign in again.');
     };
+    keycloak.onAuthSuccess = syncSession;
+    keycloak.onAuthRefreshSuccess = syncSession;
     keycloak.onAuthLogout = endSession;
 
     initializeAuth()
@@ -334,14 +385,7 @@ const App = () => {
         setAuthState({ loading: false, authenticated });
         if (!authenticated) return;
 
-        // The adapter provides the authenticated identity in memory.
-        const claims = keycloak.tokenParsed || {};
-        setProfile({
-          username: claims.preferred_username,
-          firstName: claims.given_name,
-          lastName: claims.family_name,
-          email: claims.email,
-        });
+        syncSession();
         await loadFeed();
       })
       .catch(() => {
@@ -358,6 +402,8 @@ const App = () => {
     return () => {
       active = false;
       clearInterval(refreshInterval);
+      if (keycloak.onAuthSuccess === syncSession) keycloak.onAuthSuccess = undefined;
+      if (keycloak.onAuthRefreshSuccess === syncSession) keycloak.onAuthRefreshSuccess = undefined;
       if (keycloak.onAuthLogout === endSession) {
         keycloak.onAuthLogout = undefined;
       }
@@ -365,9 +411,33 @@ const App = () => {
   }, []);
 
   useEffect(() => {
-    if (!authState.authenticated || !profileUsername) return;
-    fetchProfile(profileUsername);
-  }, [profileUsername, authState.authenticated]);
+    if (!profileUsername) return;
+    const request = new AbortController();
+    const { signal } = request;
+    setProfileState(null);
+    setProfileImageForm('');
+    setProfileImageState({ loading: false, error: '', success: false });
+    const load = async () => {
+      try {
+        const response = await fetch(apiUrl(publicProfilePath(profileUsername)), {
+          credentials: 'omit',
+          signal,
+        });
+        const data = await readApiResponse(response);
+        if (signal.aborted) return;
+        setProfileState({ username: profileUsername, data });
+        setProfileImageForm(data?.imageUrl || '');
+      } catch (error) {
+        if (signal.aborted) return;
+        setProfileState({
+          username: profileUsername,
+          error: profileError(error, 'Unable to load this public profile.'),
+        });
+      }
+    };
+    load();
+    return () => request.abort();
+  }, [profileUsername, searchSession]);
 
   useEffect(() => {
     if (!profileUsername) return;
@@ -518,50 +588,31 @@ const App = () => {
   }, [isNotificationsView, authState.authenticated]);
 
   useEffect(() => {
-    const query = searchQuery.trim();
-    if (!query) {
-      setSearchResults({ booklists: [], users: [] });
-      setSearchState({ loading: false, error: '' });
-      return;
-    }
+    setSearchResults(null);
+  }, [searchSession]);
 
-    let active = true;
-    const timer = setTimeout(async () => {
-      setSearchState({ loading: true, error: '' });
-      try {
-        const booklistsPromise = fetch(apiUrl(`/booklists?search=${encodeURIComponent(query)}`))
-          .then((response) => (response.ok ? response.json() : { booklists: [] }))
-          .then((data) => (Array.isArray(data?.booklists) ? data.booklists : []));
-
-        const token = getActiveToken();
-        const usersPromise = token
-          ? fetchWithToken(`/users?search=${encodeURIComponent(query)}`, token)
-              .then(async (response) => {
-                if (response.status === 404) return { users: [] };
-                if (!response.ok) {
-                  const message = await response.text();
-                  throw new Error(message || `User search failed: ${response.status}`);
-                }
-                return response.json();
-              })
-              .then((data) => (Array.isArray(data?.users) ? data.users : []))
-          : Promise.resolve([]);
-
-        const [booklists, users] = await Promise.all([booklistsPromise, usersPromise]);
-        if (!active) return;
-        setSearchResults({ booklists, users });
-        setSearchState({ loading: false, error: '' });
-      } catch (err) {
-        if (!active) return;
-        setSearchState({ loading: false, error: err.message || 'Search failed.' });
-      }
-    }, 300);
-
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [searchQuery, authState.authenticated]);
+  useEffect(() => {
+    if (!authState.authenticated) return;
+    return startDiscoverySearch({
+      query: searchQuery,
+      session: searchSession,
+      currentSession: activeSession,
+      loadBooklists: async (query, signal) =>
+        readApiResponse(await fetch(apiUrl(`/booklists?search=${encodeURIComponent(query)}`), { signal })),
+      loadReaders: (query, signal) =>
+        authFetch(`/users?search=${encodeURIComponent(query)}`, getActiveToken(), {
+          signal,
+          session: searchSession,
+        }),
+      publish: (branch, result) => {
+        if (searchRevision.current !== searchInput.revision) return;
+        setSearchResults((previous) => ({
+          ...(previous?.key === searchKey ? previous : { key: searchKey }),
+          [branch]: result,
+        }));
+      },
+    });
+  }, [searchQuery, searchKey, searchSession, searchInput.revision, authState.authenticated]);
 
   const loadFeed = async () => {
     try {
@@ -642,9 +693,12 @@ const App = () => {
   };
 
   const handleLogout = async () => {
+    setSearchQuery('');
+    setSearchSession('');
     try {
       await getKeycloak().logout({ redirectUri: window.location.origin + DASHBOARD_PATH });
     } catch {
+      setSearchSession(activeSession());
       setAuthError('Unable to sign out. Please try again.');
     }
   };
@@ -694,29 +748,14 @@ const App = () => {
   };
 
 
-  const fetchProfile = async (username) => {
-    setProfileState({ loading: true, error: '', data: null });
-    try {
-      const token = getActiveToken();
-      const response = await fetchWithToken(`/profile/${encodeURIComponent(username)}`, token);
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || `Profile request failed: ${response.status}`);
-      }
-      const data = await response.json();
-      setProfileState({ loading: false, error: '', data });
-      setProfileImageForm(data?.imageUrl || '');
-    } catch (err) {
-      setProfileState({ loading: false, error: err.message || 'Failed to load profile.', data: null });
-    }
-  };
-
   const handleProfileImageChange = (event) => {
     setProfileImageForm(event.target.value);
   };
 
   const handleProfileImageSave = async () => {
+    if (!isOwnProfile) return;
     const token = getActiveToken();
+    const session = activeSession();
     if (!token) {
       setProfileImageState({ loading: false, error: 'Sign in to update your profile image.', success: false });
       return;
@@ -727,19 +766,22 @@ const App = () => {
     }
     setProfileImageState({ loading: true, error: '', success: false });
     try {
-      await authFetch('/profile/image', token, {
+      const data = await authFetch('/profile/image', token, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageUrl: profileImageForm.trim() }),
+        session,
       });
+      if (activeSession() !== session) return;
+      setProfileState((current) => current?.username === profileUsername
+        ? { username: profileUsername, data }
+        : current);
       setProfileImageState({ loading: false, error: '', success: true });
-      if (profileUsername) {
-        fetchProfile(profileUsername);
-      }
     } catch (err) {
+      if (activeSession() !== session) return;
       setProfileImageState({
         loading: false,
-        error: err.message || 'Unable to update profile image.',
+        error: profileError(err, 'Unable to update the profile image. Enter a valid image URL.'),
         success: false,
       });
     }
@@ -1111,10 +1153,7 @@ const App = () => {
     );
   };
 
-  const displayName =
-    profile?.firstName || profile?.lastName
-      ? `${profile?.firstName ?? ''} ${profile?.lastName ?? ''}`.trim()
-      : profile?.username || 'Reader';
+  const displayName = publicDisplayName(profile, 'Reader');
   const statusLabel = authState.authenticated ? 'Online' : 'Signed out';
   const hasConfig = hasKeycloakConfig();
   const isProfileView = Boolean(profileUsername);
@@ -1122,9 +1161,9 @@ const App = () => {
   const isAdminView = path.startsWith('/admin');
   const isOwnProfile =
     authState.authenticated &&
-    profileUsername &&
-    profileUsername === (profile?.username || profile?.preferred_username);
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+    profile?.username &&
+    currentProfile?.data?.username === profile.username;
+  const normalizedQuery = searchQuery.toLowerCase();
   const filteredFeed = normalizedQuery
     ? feed.filter((item) => {
         const book = item.book?.toLowerCase() || '';
@@ -1133,11 +1172,12 @@ const App = () => {
         return book.includes(normalizedQuery) || user.includes(normalizedQuery) || status.includes(normalizedQuery);
       })
     : feed;
-  const filteredBooklists = normalizedQuery ? searchResults.booklists : [];
+  const visibleSearchKey = searchSession === activeSession() ? searchKey : null;
+  const booklistSearch = getSearchBranch(searchResults, visibleSearchKey, 'booklists');
+  const readerSearch = getSearchBranch(searchResults, visibleSearchKey, 'users');
   const feedLabel = feedSource === 'recommendations' ? 'Recommended reads' : 'Latest feed';
   const feedHeadline =
     feedSource === 'recommendations' ? 'Curated picks to start a list' : 'Fresh book activity';
-  const filteredUsers = normalizedQuery ? searchResults.users : [];
   const filteredBooks = normalizedQuery
     ? Array.from(
         new Set(
@@ -1370,7 +1410,7 @@ const App = () => {
               <button
                 className={`sidebar-link${isProfileView ? ' active' : ''}`}
                 type="button"
-                onClick={() => navigate(`/profile/${profile?.username || profileUsername || ''}`)}
+                onClick={() => navigate(publicProfilePath(profile?.username || profileUsername))}
                 disabled={!profile?.username && !profileUsername}
               >
                 Profile
@@ -1405,7 +1445,7 @@ const App = () => {
               </button>
             </div>
             <div className="sidebar-footer">
-              <span className="meta">{profile?.email}</span>
+              <span className="meta">{profile?.username}</span>
               <button className="ghost" type="button" onClick={handleLogout}>
                 Logout
               </button>
@@ -1447,7 +1487,7 @@ const App = () => {
                   <input
                     type="search"
                     placeholder="Search books, lists, or readers"
-                    value={searchQuery}
+                    value={searchInput.value}
                     onChange={(event) => setSearchQuery(event.target.value)}
                     aria-label="Search books"
                   />
@@ -1545,7 +1585,7 @@ const App = () => {
                           <button
                             className="ghost small"
                             type="button"
-                            onClick={() => navigate(`/profile/${friend.friendId}`)}
+                            onClick={() => navigate(publicProfilePath(friend.friendId))}
                           >
                             View profile
                           </button>
@@ -1779,28 +1819,31 @@ const App = () => {
                 <header className="panel-header">
                   <div>
                     <p className="label">Profile</p>
-                    <h3>{profileState.data?.username || profileUsername}</h3>
+                    <h3>{publicDisplayName(currentProfile?.data, profileUsername)}</h3>
                   </div>
-                  <div className="meta">{profileState.data?.email}</div>
+                  {currentProfile?.data?.displayName && (
+                    <div className="meta">@{currentProfile.data.username}</div>
+                  )}
                 </header>
-                {profileState.loading ? (
+                {!currentProfile ? (
                   <p className="empty-state">Loading profile…</p>
-                ) : profileState.error ? (
-                  <p className="empty-state">{profileState.error}</p>
+                ) : currentProfile.error ? (
+                  <p className="empty-state" role="alert">{currentProfile.error}</p>
                 ) : (
                   <>
-                    {profileState.data?.imageUrl ? (
+                    {currentProfile.data?.imageUrl ? (
                       <div className="profile-image">
-                        <img src={profileState.data.imageUrl} alt={profileState.data?.username || 'Profile'} />
+                        <img
+                          src={currentProfile.data.imageUrl}
+                          alt={currentProfile.data.username}
+                          referrerPolicy="no-referrer"
+                        />
                       </div>
                     ) : (
                       <div className="profile-image placeholder">
-                        <span>{initials(profileState.data?.username || profileUsername)}</span>
+                        <span>{initials(publicDisplayName(currentProfile.data, profileUsername))}</span>
                       </div>
                     )}
-                    <p className="meta">
-                      {profileState.data?.firstName} {profileState.data?.lastName}
-                    </p>
                     <div className="pill-row">
                       <span className="pill">{publicLists.length} public lists</span>
                       <span className="pill">Followers: 0</span>
@@ -2030,7 +2073,12 @@ const App = () => {
                       <button className="cta" type="button" onClick={() => navigate(BOOKLISTS_PATH)}>
                         Open booklists
                       </button>
-                      <button className="ghost" type="button" onClick={() => navigate(`/profile/${profile?.username || ''}`)}>
+                      <button
+                        className="ghost"
+                        type="button"
+                        disabled={!profile?.username}
+                        onClick={() => navigate(publicProfilePath(profile.username))}
+                      >
                         View profile
                       </button>
                     </div>
@@ -2049,92 +2097,92 @@ const App = () => {
                     <header className="panel-header">
                       <div>
                         <p className="label">Search</p>
-                        <h3>Results for "{searchQuery.trim()}"</h3>
+                        <h3>Results for "{searchQuery}"</h3>
                       </div>
                     </header>
-                    {searchState.loading ? (
-                      <p className="empty-state">Searching…</p>
-                    ) : searchState.error ? (
-                      <p className="empty-state">{searchState.error}</p>
-                    ) : (
-                      <div className="search-results">
-                        <div>
-                          <p className="detail-label">Books</p>
-                          {filteredBooks.length === 0 ? (
-                            <p className="empty-state">No matching books.</p>
-                          ) : (
-                            <ul className="queue-list">
-                              {filteredBooks.map((book) => (
-                                <li key={book}>
-                                  <div>
-                                    <p className="title">{book}</p>
-                                  </div>
-                                  <button
-                                    className="ghost small"
-                                    type="button"
-                                    onClick={() => navigate(`/book/${encodeURIComponent(book)}`)}
-                                  >
-                                    View
-                                  </button>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                        <div>
-                          <p className="detail-label">Booklists</p>
-                          {filteredBooklists.length === 0 ? (
-                            <p className="empty-state">No public lists found.</p>
-                          ) : (
-                            <ul className="queue-list">
-                              {filteredBooklists.map((list) => (
-                                <li key={list.id}>
-                                  <div>
-                                    <p className="title">{list.name}</p>
-                                    <p className="meta">{list.description || 'No description'}</p>
-                                  </div>
-                                  {list.ownerUsername && (
-                                    <button
-                                      className="ghost small"
-                                      type="button"
-                                      onClick={() => navigate(`/profile/${encodeURIComponent(list.ownerUsername)}`)}
-                                    >
-                                      {list.ownerUsername}
-                                    </button>
-                                  )}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                        <div>
-                          <p className="detail-label">Readers</p>
-                          {filteredUsers.length === 0 ? (
-                            <p className="empty-state">No matching readers.</p>
-                          ) : (
-                            <ul className="queue-list">
-                              {filteredUsers.map((user) => (
-                                <li key={user.id || user.username}>
-                                  <div>
-                                    <p className="title">{user.username}</p>
-                                    <p className="meta">
-                                      {[user.firstName, user.lastName].filter(Boolean).join(' ') || '—'}
-                                    </p>
-                                  </div>
-                                  <button
-                                    className="ghost small"
-                                    type="button"
-                                    onClick={() => navigate(`/profile/${user.username}`)}
-                                  >
-                                    View
-                                  </button>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
+                    <div className="search-results">
+                      <div>
+                        <p className="detail-label">Books</p>
+                        {filteredBooks.length === 0 ? (
+                          <p className="empty-state">No matching books.</p>
+                        ) : (
+                          <ul className="queue-list">
+                            {filteredBooks.map((book) => (
+                              <li key={book}>
+                                <div>
+                                  <p className="title">{book}</p>
+                                </div>
+                                <button
+                                  className="ghost small"
+                                  type="button"
+                                  onClick={() => navigate(`/book/${encodeURIComponent(book)}`)}
+                                >
+                                  View
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
-                    )}
+                      <div>
+                        <p className="detail-label">Booklists</p>
+                        {booklistSearch.loading ? (
+                          <p className="empty-state">Searching booklists…</p>
+                        ) : booklistSearch.error ? (
+                          <p className="empty-state" role="alert">{booklistSearch.error}</p>
+                        ) : booklistSearch.items.length === 0 ? (
+                          <p className="empty-state">No public lists found.</p>
+                        ) : (
+                          <ul className="queue-list">
+                            {booklistSearch.items.map((list) => (
+                              <li key={list.id}>
+                                <div>
+                                  <p className="title">{list.name}</p>
+                                  <p className="meta">{list.description || 'No description'}</p>
+                                </div>
+                                {list.ownerUsername && (
+                                  <button
+                                    className="ghost small"
+                                    type="button"
+                                    onClick={() => navigate(publicProfilePath(list.ownerUsername))}
+                                  >
+                                    {list.ownerUsername}
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      <div>
+                        <p className="detail-label">Readers</p>
+                        {readerSearch.loading ? (
+                          <p className="empty-state">Searching readers…</p>
+                        ) : readerSearch.error ? (
+                          <p className="empty-state" role="alert">{readerSearch.error}</p>
+                        ) : readerSearch.items.length === 0 ? (
+                          <p className="empty-state">No matching readers.</p>
+                        ) : (
+                          <ul className="queue-list">
+                            {readerSearch.items.map((user) => (
+                              <li key={user.username}>
+                                <div>
+                                  <p className="title">{publicDisplayName(user)}</p>
+                                  {user.displayName && <p className="meta">@{user.username}</p>}
+                                </div>
+                                <button
+                                  className="ghost small"
+                                  type="button"
+                                  onClick={() => navigate(publicProfilePath(user.username))}
+                                >
+                                  View
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
                   </section>
                 )}
 

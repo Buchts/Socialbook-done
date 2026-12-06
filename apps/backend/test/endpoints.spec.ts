@@ -79,15 +79,17 @@ const applications: INestApplication[] = [];
 
 const adminService = {
   findUserByUsername: jest.fn().mockResolvedValue({ username: 'bob' }),
-  searchUsers: jest.fn().mockResolvedValue([
-    { username: 'bob' },
+  lookupPublicReader: jest.fn().mockResolvedValue({ subject: 'bob-id', username: 'bob' }),
+  searchPublicReaders: jest.fn().mockResolvedValue([
+    { subject: 'bob-id', username: 'bob' },
   ]),
   setUserEnabled: jest.fn().mockResolvedValue(true),
   deleteUserByUsername: jest.fn().mockResolvedValue(true),
 };
 
 const profilesService = {
-  findByUsername: jest.fn().mockResolvedValue(null),
+  findBySubject: jest.fn().mockResolvedValue(null),
+  findBySubjects: jest.fn().mockResolvedValue([]),
   upsertImage: jest.fn(),
 };
 
@@ -259,7 +261,7 @@ describe('Socialbook HTTP endpoints', () => {
       service: 'Users',
       operation: () => request(users.getHttpServer()).get('/api/users?search=bob'),
       status: 200,
-      dependency: adminService.searchUsers,
+      dependency: adminService.searchPublicReaders,
     },
     {
       service: 'Reviews',
@@ -448,7 +450,7 @@ describe('Socialbook HTTP endpoints', () => {
         .get('/api/users?search=bob')
         .expect(401);
 
-      expect(adminService.searchUsers)
+      expect(adminService.searchPublicReaders)
         .not.toHaveBeenCalled();
     });
 

@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { FriendsService } from '../src/friends/friends.service';
 import { NotificationsService } from '../src/notifications/notifications.service';
+import { ProfileSchema } from '../src/profiles/profile.schema';
 import { ProfilesService } from '../src/profiles/profiles.service';
 import { CommentsService } from '../src/comments/comments.service';
 import { ReviewsService } from '../src/reviews/reviews.service';
@@ -9,12 +10,13 @@ import { BooklistsService } from '../src/booklists/booklists.service';
 // A fresh query double for every test; no actual database connections.
 function query(result: unknown = []) {
   const q = {
-    sort: jest.fn(), limit: jest.fn(), lean: jest.fn(),
+    sort: jest.fn(), limit: jest.fn(), lean: jest.fn(), select: jest.fn(),
     exec: jest.fn().mockResolvedValue(result),
   };
   q.sort.mockReturnValue(q);
   q.limit.mockReturnValue(q);
   q.lean.mockReturnValue(q);
+  q.select.mockReturnValue(q);
   return q;
 }
 function model() {
@@ -105,29 +107,74 @@ describe('NotificationsService', () => {
 });
 
 describe('ProfilesService', () => {
-  let m: ReturnType<typeof model>;
+  let m: ReturnType<typeof model> & { init: jest.Mock };
   let service: ProfilesService;
-  beforeEach(() => { m = model(); service = new ProfilesService(m as never); });
-  it('finds the requested profile', async () => {
-    const row = { username: 'alice' }; m.findOne.mockReturnValue(query(row));
-    expect(await service.findByUsername('alice')).toEqual(row);
-    expect(m.findOne).toHaveBeenCalledWith({ username: 'alice' });
+  beforeEach(() => {
+    m = { ...model(), init: jest.fn().mockResolvedValue(undefined) };
+    service = new ProfilesService(m as never);
   });
-  it('does not look up an empty username', async () => {
-    expect(await service.findByUsername('')).toBeNull();
+  it('finds the subject profile without matching a historical username', async () => {
+    const row = { ownerSubject: 'reader-subject' };
+    const q = query(row);
+    m.findOne.mockReturnValue(q);
+    expect(await service.findBySubject('reader-subject')).toEqual(row);
+    expect(m.findOne).toHaveBeenCalledWith({ ownerSubject: 'reader-subject' });
+    expect(q.select).toHaveBeenCalledWith('ownerSubject publicDisplayName imageUrl -_id');
+  });
+  it('does not look up an empty subject', async () => {
+    expect(await service.findBySubject('')).toBeNull();
     expect(m.findOne).not.toHaveBeenCalled();
   });
-  it('upserts only the specified user image', async () => {
+  it('loads subject-owned projections in one bounded-query batch', async () => {
+    m.find.mockReturnValue(query([]));
+    await service.findBySubjects(['reader-subject', 'another-subject']);
+    expect(m.find).toHaveBeenCalledWith({ ownerSubject: { $in: ['reader-subject', 'another-subject'] } });
+    m.find.mockClear();
+    expect(await service.findBySubjects([])).toEqual([]);
+    expect(m.find).not.toHaveBeenCalled();
+  });
+  it('upserts only the specified subject image', async () => {
     const imageUrl = 'https://example.com/image.png';
-    m.findOneAndUpdate.mockReturnValue(query({ username: 'alice', imageUrl }));
-    expect(await service.upsertImage('alice', imageUrl)).toMatchObject({ imageUrl });
+    m.findOneAndUpdate.mockReturnValue(query({ ownerSubject: 'reader-subject', imageUrl }));
+    expect(await service.upsertImage('reader-subject', imageUrl)).toMatchObject({ imageUrl });
     expect(m.findOneAndUpdate).toHaveBeenCalledWith(
-      { username: 'alice' }, { $set: { imageUrl } }, { new: true, upsert: true },
+      { ownerSubject: 'reader-subject' }, { $set: { imageUrl } }, { new: true, upsert: true, runValidators: true },
     );
   });
   it('does not upsert without an identity', async () => {
     expect(await service.upsertImage('', 'image')).toBeNull();
     expect(m.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+  it('uses a unique immutable subject index in a collection independent of legacy profiles', () => {
+    expect(ProfileSchema.get('collection')).toBe('subject_profiles');
+    expect(ProfileSchema.path('ownerSubject').options.immutable).toBe(true);
+    expect(ProfileSchema.indexes()).toContainEqual([{ ownerSubject: 1 }, expect.objectContaining({ unique: true })]);
+  });
+  it('does not upsert until the subject index has initialized', async () => {
+    const error = new Error('index unavailable');
+    m.init.mockRejectedValueOnce(error);
+    await expect(service.upsertImage('reader-subject', 'https://example.com/image.png')).rejects.toBe(error);
+    expect(m.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+  it('retries a concurrent first-write collision only on the same subject without upsert', async () => {
+    const imageUrl = 'https://example.com/image.png';
+    const conflict = Object.assign(new Error('duplicate key'), { code: 11000, keyPattern: { ownerSubject: 1 } });
+    const firstWrite = query();
+    firstWrite.exec.mockRejectedValueOnce(conflict);
+    m.findOneAndUpdate.mockReturnValueOnce(firstWrite).mockReturnValueOnce(query({ imageUrl }));
+    expect(await service.upsertImage('reader-subject', imageUrl)).toEqual({ imageUrl });
+    expect(m.findOneAndUpdate).toHaveBeenLastCalledWith(
+      { ownerSubject: 'reader-subject' }, { $set: { imageUrl } }, { new: true, runValidators: true },
+    );
+  });
+  it.each([new Error('storage error'), Object.assign(new Error('different index'), {
+    code: 11000, keyPattern: { _id: 1 },
+  })])('does not retry unrelated persistence errors', async error => {
+    const write = query();
+    write.exec.mockRejectedValueOnce(error);
+    m.findOneAndUpdate.mockReturnValueOnce(write);
+    await expect(service.upsertImage('reader-subject', 'https://example.com/image.png')).rejects.toBe(error);
+    expect(m.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 });
 

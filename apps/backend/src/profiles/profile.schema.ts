@@ -1,12 +1,14 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument } from 'mongoose';
+import { MAX_PUBLIC_DISPLAY_NAME_LENGTH } from './public-profile';
 
-export type ProfileDocument = HydratedDocument<Profile>;
-
-@Schema({ timestamps: true })
+// The legacy profiles collection is username-keyed with its own unique index.
+@Schema({ collection: 'subject_profiles', timestamps: true })
 export class Profile {
-  @Prop({ required: true, unique: true })
-  username!: string;
+  @Prop({ required: true, immutable: true, unique: true })
+  ownerSubject!: string;
+
+  @Prop({ maxlength: MAX_PUBLIC_DISPLAY_NAME_LENGTH })
+  publicDisplayName?: string;
 
   @Prop()
   imageUrl?: string;

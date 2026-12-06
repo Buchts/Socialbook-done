@@ -22,39 +22,53 @@ async function expectStatus(promise: Promise<unknown>, status: number, error: st
 
 describe('UsersController business branches', () => {
   const admin = {
-    findUserByUsername: jest.fn(), searchUsers: jest.fn(),
+    lookupPublicReader: jest.fn(), lookupPublicReaderBySubject: jest.fn(), searchPublicReaders: jest.fn(),
     setUserEnabled: jest.fn(), deleteUserByUsername: jest.fn(),
   };
-  const profiles = { upsertImage: jest.fn(), findByUsername: jest.fn() };
+  const profiles = { upsertImage: jest.fn(), findBySubject: jest.fn(), findBySubjects: jest.fn() };
   const controller = new UsersController(admin as never, profiles as never);
+  const subjectOwner = { user: { sub: 'reader-subject', preferred_username: 'old-name' } };
+
+  async function expectUsersError(promise: Promise<unknown>, status: number, code: string) {
+    await expect(promise).rejects.toMatchObject({ status, response: expect.objectContaining({ code }) });
+  }
 
   it('returns 404 for a missing profile', async () => {
-    admin.findUserByUsername.mockResolvedValueOnce(null);
-    await expectStatus(controller.profile('missing'), 404, 'User not found');
-    expect(profiles.findByUsername).not.toHaveBeenCalled();
+    admin.lookupPublicReader.mockResolvedValueOnce(null);
+    await expectUsersError(controller.profile('missing'), 404, 'PROFILE_NOT_FOUND');
+    expect(profiles.findBySubject).not.toHaveBeenCalled();
   });
-  it('maps an unexpected profile dependency failure to 502', async () => {
-    admin.findUserByUsername.mockRejectedValueOnce({});
-    await expectStatus(controller.profile('alice'), 502, 'Failed to load profile');
+  it('maps profile storage failures to a bounded 503', async () => {
+    admin.lookupPublicReader.mockResolvedValueOnce({ subject: 'reader-subject', username: 'alice' });
+    profiles.findBySubject.mockRejectedValueOnce(new Error('internal database detail'));
+    await expectUsersError(controller.profile('alice'), 503, 'PROFILE_STORE_UNAVAILABLE');
   });
   it('rejects profile image changes without an identity', async () => {
-    await expectStatus(controller.updateProfileImage({ imageUrl: 'https://example.com/avatar.png' }, noIdentity), 403, 'Missing owner');
+    await expectUsersError(controller.updateProfileImage({ imageUrl: 'https://example.com/avatar.png' }, noIdentity),
+      403, 'MISSING_PROFILE_SUBJECT');
     expect(profiles.upsertImage).not.toHaveBeenCalled();
   });
   it('rejects an empty image URL', async () => {
-    await expectStatus(controller.updateProfileImage({ imageUrl: '' }, alice), 400, 'Missing image url');
+    await expectUsersError(controller.updateProfileImage({ imageUrl: '' }, subjectOwner), 400, 'INVALID_PROFILE_IMAGE');
     expect(profiles.upsertImage).not.toHaveBeenCalled();
   });
-  it('passes the caller identity to the profile update', async () => {
+  it('passes the caller subject to the profile update and uses the canonical public name', async () => {
     const imageUrl = 'https://example.com/avatar.png';
-    const profile = { username: 'alice', imageUrl };
-    profiles.upsertImage.mockResolvedValueOnce(profile);
-    await expect(controller.updateProfileImage({ imageUrl }, usernameOnly)).resolves.toEqual({ ok: true, profile });
-    expect(profiles.upsertImage).toHaveBeenCalledWith('alice', imageUrl);
+    admin.lookupPublicReaderBySubject.mockResolvedValueOnce({ subject: 'reader-subject', username: 'alice' });
+    profiles.upsertImage.mockResolvedValueOnce({ ownerSubject: 'reader-subject', imageUrl });
+    await expect(controller.updateProfileImage({ imageUrl }, subjectOwner)).resolves.toEqual({ username: 'alice', imageUrl });
+    expect(admin.lookupPublicReaderBySubject).toHaveBeenCalledWith('reader-subject');
+    expect(profiles.upsertImage).toHaveBeenCalledWith('reader-subject', imageUrl);
+  });
+  it('never upserts a profile for an unrelated subject', async () => {
+    admin.lookupPublicReaderBySubject.mockResolvedValueOnce({ subject: 'other-subject', username: 'alice' });
+    await expectUsersError(controller.updateProfileImage({ imageUrl: 'https://example.com/avatar.png' }, subjectOwner),
+      404, 'PROFILE_NOT_FOUND');
+    expect(profiles.upsertImage).not.toHaveBeenCalled();
   });
   it('returns no results for empty user searches', async () => {
-    await expect(controller.searchUsers()).resolves.toEqual({ users: [] });
-    expect(admin.searchUsers).not.toHaveBeenCalled();
+    await expect(controller.searchUsers({ originalUrl: '/api/users' })).resolves.toEqual({ users: [] });
+    expect(admin.searchPublicReaders).not.toHaveBeenCalled();
   });
   it('passes a false enabled flag without changing it', async () => {
     admin.setUserEnabled.mockResolvedValueOnce(true);
