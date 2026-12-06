@@ -1,6 +1,6 @@
 image:
   repository: alazar111/socialbook-notifications
-  tag: b68c73d5646d3084a4f120c361ef783dd339ba3b
+  tag: f2cd7c7393f9a4310115194f51d62e80e3aeef04
 
 replicaCount: 1
 
