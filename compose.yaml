@@ -1,0 +1,107 @@
+name: socialbook
+
+x-api: &api
+  image: socialbook-api:local
+  pull_policy: never
+  depends_on:
+    mongo:
+      condition: service_healthy
+  environment: &api-env
+    MONGODB_URI: mongodb://mongo:27017/socialbook
+    KEYCLOAK_URL: http://localhost:8081
+    KEYCLOAK_BACKCHANNEL_URL: http://keycloak:8080
+    KEYCLOAK_REALM: socialbook
+    KEYCLOAK_AUDIENCE: socialbook
+    KEYCLOAK_PUBLIC_CLIENT_ID: socialbook
+    RABBITMQ_URL: amqp://socialbook:local-dev-rabbit@rabbitmq:5672?heartbeat=15
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+    interval: 5s
+    timeout: 4s
+    retries: 20
+
+services:
+  mongo:
+    image: mongo:8.0
+    command: ["mongod", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
+    volumes: [mongo-data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand({ping:1}).ok ? 0 : 1)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    environment:
+      RABBITMQ_DEFAULT_USER: socialbook
+      RABBITMQ_DEFAULT_PASS: local-dev-rabbit
+    volumes: [rabbit-data:/var/lib/rabbitmq]
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.2.5
+    command: ["start-dev", "--import-realm", "--hostname=http://localhost:8081"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: local-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: local-dev-keycloak
+    ports: ["127.0.0.1:8081:8080"]
+    volumes:
+      - ./deploy/local/socialbook-realm.json:/opt/keycloak/data/import/socialbook-realm.json:ro
+      - keycloak-data:/opt/keycloak/data
+  reviews:
+    <<: *api
+    build: ./apps/backend
+    environment:
+      <<: *api-env
+      MONGODB_DB: reviews
+      APP_ENTRY: dist/apps/reviews/main.js
+  users:
+    <<: *api
+    environment:
+      <<: *api-env
+      MONGODB_DB: users
+      APP_ENTRY: dist/apps/users/main.js
+      KEYCLOAK_ADMIN_CLIENT_ID: socialbook-admin
+      KEYCLOAK_ADMIN_CLIENT_SECRET: local-dev-service-account
+      # Local only: POST /api/login (password grant) is used by scripts/smoke-compose.mjs.
+      ENABLE_PASSWORD_LOGIN: "true"
+  social:
+    <<: *api
+    environment:
+      <<: *api-env
+      MONGODB_DB: social
+      APP_ENTRY: dist/apps/social/main.js
+      BOOKLISTS_SERVICE_URL: http://booklists:5000
+      INTERNAL_API_KEY: local-dev-internal
+  booklists:
+    <<: *api
+    environment:
+      <<: *api-env
+      MONGODB_DB: booklists
+      APP_ENTRY: dist/apps/booklists/main.js
+      SOCIAL_SERVICE_URL: http://social:5000
+      INTERNAL_API_KEY: local-dev-internal
+  notifications:
+    <<: *api
+    environment:
+      <<: *api-env
+      MONGODB_DB: notifications
+      APP_ENTRY: dist/apps/notifications/main.js
+      INTERNAL_API_KEY: local-dev-internal
+  frontend:
+    build:
+      context: ./apps/frontend
+      args:
+        VITE_KEYCLOAK_URL: http://localhost:8081
+        VITE_KEYCLOAK_REALM: socialbook
+        VITE_KEYCLOAK_CLIENT_ID: socialbook
+    depends_on:
+      reviews: { condition: service_healthy }
+      users: { condition: service_healthy }
+      social: { condition: service_healthy }
+      booklists: { condition: service_healthy }
+      notifications: { condition: service_healthy }
+    ports: ["127.0.0.1:5173:80"]
+
+volumes:
+  mongo-data:
+  rabbit-data:
+  keycloak-data:

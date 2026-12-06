@@ -1,3 +1,4 @@
+import { ApiBearerAuth, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import {
   Body,
   Controller,
@@ -9,7 +10,9 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { usernameFromPayload } from '../../auth/current-user';
 import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
+import { InternalApiGuard } from '../../auth/internal-api.guard';
 import { FriendsService } from '../../friends/friends.service';
 import { FriendDto } from '../../dto/app.dto';
 import { BooklistsClientService } from './booklists-client.service';
@@ -25,11 +28,13 @@ export class SocialController {
     private readonly booklistsClientService: BooklistsClientService,
   ) {}
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Get('friends')
   async listFriends(@Req() req: AuthRequest) {
     const ownerId =
-      (req.user?.preferred_username as string) || (req.user?.username as string);
+      usernameFromPayload(req.user);
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
     }
@@ -37,11 +42,13 @@ export class SocialController {
     return { friends };
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Post('friends')
   async addFriend(@Body() body: FriendDto, @Req() req: AuthRequest) {
     const ownerId =
-      (req.user?.preferred_username as string) || (req.user?.username as string);
+      usernameFromPayload(req.user);
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
     }
@@ -55,19 +62,31 @@ export class SocialController {
     return { ok: true, friend };
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Get('friends/:friendId/booklists')
   async getFriendBooklists(@Param('friendId') friendId: string) {
     if (!friendId) {
       throw new HttpException({ error: 'Missing friend' }, HttpStatus.BAD_REQUEST);
     }
-    const lists = await this.booklistsClientService.listPublicByOwner(friendId);
-    return { booklists: lists };
+    try {
+      const lists = await this.booklistsClientService.listPublicByOwner(friendId);
+      return { booklists: lists };
+    } catch {
+      throw new HttpException({ error: 'Booklist service unavailable' }, HttpStatus.SERVICE_UNAVAILABLE);
+    }
   }
 
   @Get('health')
   health() {
     return { status: 'ok', service: 'social', time: new Date().toISOString() };
+  }
+
+  @UseGuards(InternalApiGuard)
+  @Get('internal/followers/:username')
+  async listFollowers(@Param('username') username: string) {
+    return { followers: await this.friendsService.listFollowers(username) };
   }
 
   @Get('social/health')

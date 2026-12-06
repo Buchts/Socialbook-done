@@ -9,5 +9,5 @@ service:
 
 grafana:
   adminUser: admin
-  adminPassword: CHANGE_ME
+  adminSecret: socialbook-grafana-admin
   prometheusUrl: http://socialbook-prometheus:9090

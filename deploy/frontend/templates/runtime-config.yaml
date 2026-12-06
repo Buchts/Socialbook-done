@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-runtime-config
+data:
+  runtime-config.js: |
+    window.socialbookConfig = {{ dict "keycloakUrl" .Values.env.VITE_KEYCLOAK_URL "keycloakRealm" .Values.env.VITE_KEYCLOAK_REALM "keycloakClientId" .Values.env.VITE_KEYCLOAK_CLIENT_ID | toJson }};

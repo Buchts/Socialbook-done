@@ -1,5 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument } from 'mongoose';
+import { HydratedDocument, Types } from 'mongoose';
 
 export type ReviewComment = {
   user: string;
@@ -9,6 +9,8 @@ export type ReviewComment = {
 
 @Schema({ timestamps: { createdAt: 'created_at', updatedAt: false } })
 export class Review {
+  _id?: Types.ObjectId;
+
   @Prop({ required: true })
   user!: string;
 
@@ -50,3 +52,5 @@ export type ReviewDocument = HydratedDocument<Review>;
 
 export const ReviewSchema = SchemaFactory.createForClass(Review);
 ReviewSchema.index({ created_at: -1 });
+ReviewSchema.index({ book: 1, created_at: -1 });
+ReviewSchema.index({ user: 1, created_at: -1 });

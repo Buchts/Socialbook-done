@@ -1,15 +1,19 @@
+import { ApiBearerAuth, ApiQuery, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import {
   Body,
   Controller,
   Get,
   HttpException,
   HttpStatus,
+  HttpCode,
   Param,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
 import { AppService } from '../../app.service';
+import { usernameFromPayload } from '../../auth/current-user';
 import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
 import { QueueService } from '../../queue/queue.service';
 import {
@@ -31,24 +35,38 @@ export class ReviewsController {
     private readonly queueService: QueueService,
   ) {}
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
+  @ApiQuery({ name: 'cursor', required: false, description: 'Opaque nextCursor from the previous page' })
+  @ApiQuery({ name: 'limit', required: false, schema: { type: 'integer', minimum: 1, maximum: 100, default: 30 } })
   @UseGuards(KeycloakAuthGuard)
   @Get('feed')
-  async getFeed() {
-    return this.appService.getFeed();
+  async getFeed(@Query('cursor') cursor?: string, @Query('limit') pageSize?: string) {
+    const limit = pageSize === undefined ? 30 : Number(pageSize);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new HttpException({ error: 'Limit must be between 1 and 100' }, HttpStatus.BAD_REQUEST);
+    }
+    return this.appService.getFeed(cursor, limit);
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Get('shelf')
-  getShelf() {
-    return this.appService.getShelf();
+  getShelf(@Req() req: AuthRequest) {
+    return this.appService.getShelf(this.requireUsername(req));
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Get('recommendations')
-  getRecommendations() {
-    return this.appService.getRecommendations();
+  getRecommendations(@Req() req: AuthRequest) {
+    return this.appService.getRecommendations(this.requireUsername(req));
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Get('reviews')
   async getReviews() {
@@ -60,10 +78,11 @@ export class ReviewsController {
     if (!book) {
       throw new HttpException({ error: 'Missing book' }, HttpStatus.BAD_REQUEST);
     }
-    const decoded = decodeURIComponent(book);
-    return this.appService.getBookDetails(decoded);
+    return this.appService.getBookDetails(book);
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Post('books/:book/reviews')
   async addBookReview(
@@ -72,7 +91,7 @@ export class ReviewsController {
     @Req() req: AuthRequest,
   ) {
     const ownerId =
-      (req.user?.preferred_username as string) || (req.user?.username as string);
+      usernameFromPayload(req.user);
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
     }
@@ -83,8 +102,7 @@ export class ReviewsController {
     if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
       throw new HttpException({ error: 'Invalid rating' }, HttpStatus.BAD_REQUEST);
     }
-    const decoded = decodeURIComponent(book);
-    return this.appService.addBookReview(decoded, ownerId, {
+    return this.appService.addBookReview(book, ownerId, {
       rating,
       review: body.review,
       genre: body.genre,
@@ -93,16 +111,21 @@ export class ReviewsController {
     });
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Post('reviews')
-  async createReview(@Body() body: CreateReviewDto) {
-    if (!this.appService.hasRequiredReviewFields(body)) {
+  async createReview(@Body() body: CreateReviewDto, @Req() req: AuthRequest) {
+    const review = { ...body, user: this.requireUsername(req) };
+    if (!this.appService.hasRequiredReviewFields(review) || review.rating < 1 || review.rating > 5) {
       throw new HttpException({ error: 'Missing required fields' }, HttpStatus.BAD_REQUEST);
     }
 
-    return this.appService.addReview(body);
+    return this.appService.addReview(review);
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Post('reviews/:reviewId/comments')
   async addReviewComment(
@@ -111,7 +134,7 @@ export class ReviewsController {
     @Req() req: AuthRequest,
   ) {
     const ownerId =
-      (req.user?.preferred_username as string) || (req.user?.username as string);
+      usernameFromPayload(req.user);
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
     }
@@ -125,6 +148,8 @@ export class ReviewsController {
     return updated;
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Post('comments/:commentId/replies')
   async addCommentReply(
@@ -133,7 +158,7 @@ export class ReviewsController {
     @Req() req: AuthRequest,
   ) {
     const ownerId =
-      (req.user?.preferred_username as string) || (req.user?.username as string);
+      usernameFromPayload(req.user);
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
     }
@@ -152,17 +177,23 @@ export class ReviewsController {
     return created;
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Post('imports')
+  @HttpCode(HttpStatus.ACCEPTED)
   async requestImport(@Body() body: ImportDto) {
     if (!body?.query) {
       throw new HttpException({ error: 'Missing import query' }, HttpStatus.BAD_REQUEST);
     }
-    await this.queueService.enqueueImport({
-      query: body.query,
-      source: body.source,
-    });
-    return { ok: true };
+    try {
+      if (await this.queueService.enqueueImport({ query: body.query, source: body.source })) {
+        return { ok: true };
+      }
+    } catch {
+      // The queue may be unavailable even while the API and database remain healthy.
+    }
+    throw new HttpException({ error: 'Import queue unavailable' }, HttpStatus.SERVICE_UNAVAILABLE);
   }
 
   @Get('health')
@@ -173,5 +204,13 @@ export class ReviewsController {
   @Get('reviews/health')
   serviceHealth() {
     return { service: 'reviews', ...this.appService.health() };
+  }
+
+  private requireUsername(req: AuthRequest) {
+    const username = usernameFromPayload(req.user);
+    if (typeof username !== 'string' || !username) {
+      throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
+    }
+    return username;
   }
 }

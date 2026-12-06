@@ -1,3 +1,4 @@
+import { ApiBearerAuth, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import {
   Body,
   Controller,
@@ -9,7 +10,9 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { usernameFromPayload } from '../../auth/current-user';
 import { KeycloakAuthGuard } from '../../auth/keycloak.guard';
+import { InternalApiGuard } from '../../auth/internal-api.guard';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { validateAgainstSchema } from '../../schema/schema-validator';
 
@@ -31,11 +34,13 @@ type CreateNotificationDto = {
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Get('notifications')
   async listNotifications(@Req() req: AuthRequest) {
     const ownerId =
-      (req.user?.preferred_username as string) || (req.user?.username as string);
+      usernameFromPayload(req.user);
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
     }
@@ -43,6 +48,8 @@ export class NotificationsController {
     return { notifications };
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Post('notifications/:notificationId/read')
   async markNotificationRead(
@@ -50,7 +57,7 @@ export class NotificationsController {
     @Req() req: AuthRequest,
   ) {
     const ownerId =
-      (req.user?.preferred_username as string) || (req.user?.username as string);
+      usernameFromPayload(req.user);
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
     }
@@ -64,6 +71,7 @@ export class NotificationsController {
     return updated;
   }
 
+  @UseGuards(InternalApiGuard)
   @Post('internal/notifications')
   async createNotification(@Body() body: CreateNotificationDto) {
     const validation = validateAgainstSchema('api/create-notification-request.schema.json', body);

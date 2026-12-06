@@ -25,7 +25,10 @@ spec:
             - name: GF_SECURITY_ADMIN_USER
               value: {{ .Values.grafana.adminUser | quote }}
             - name: GF_SECURITY_ADMIN_PASSWORD
-              value: {{ .Values.grafana.adminPassword | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.grafana.adminSecret }}
+                  key: password
           volumeMounts:
             - name: grafana-storage
               mountPath: /var/lib/grafana

@@ -14,8 +14,16 @@ export class FriendsService {
 
   async addFriend(ownerId: string, friendId: string) {
     if (!ownerId || !friendId) return null;
-    const created = await this.friendModel.create({ ownerId, friendId });
-    return created.toObject();
+    // Idempotent: following someone twice returns the existing relation
+    // instead of failing on the unique (ownerId, friendId) index.
+    return this.friendModel
+      .findOneAndUpdate(
+        { ownerId, friendId },
+        { $setOnInsert: { ownerId, friendId } },
+        { upsert: true, new: true, setDefaultsOnInsert: true },
+      )
+      .lean()
+      .exec();
   }
 
   async listFollowers(friendId: string) {

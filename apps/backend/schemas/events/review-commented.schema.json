@@ -4,7 +4,7 @@
   "title": "ReviewCommentedEvent",
   "type": "object",
   "additionalProperties": false,
-  "required": ["reviewId", "commentId", "user", "message", "targetUser"],
+  "required": ["reviewId", "commentId", "user", "targetUser"],
   "properties": {
     "reviewId": {
       "type": "string",

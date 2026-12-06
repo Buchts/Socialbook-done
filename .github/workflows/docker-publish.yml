@@ -1,15 +1,22 @@
 name: Build And Push Images
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
     branches: [main]
+    types: [completed]
 
 env:
   REGISTRY_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+  BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
+
+concurrency:
+  group: socialbook-image-publication
+  cancel-in-progress: false
 
 jobs:
   docker:
-    if: github.actor != 'github-actions[bot]'
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -17,6 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event.workflow_run.head_sha }}
 
       - uses: docker/setup-buildx-action@v3
 
@@ -32,7 +40,7 @@ jobs:
           build-args: APP_ENTRY=dist/apps/reviews/main.js
           push: true
           tags: |
-            ${{ env.REGISTRY_USER }}/socialbook-reviews:${{ github.sha }}
+            ${{ env.REGISTRY_USER }}/socialbook-reviews:${{ env.BUILD_SHA }}
             ${{ env.REGISTRY_USER }}/socialbook-reviews:latest
 
       - name: Build and push users
@@ -42,7 +50,7 @@ jobs:
           build-args: APP_ENTRY=dist/apps/users/main.js
           push: true
           tags: |
-            ${{ env.REGISTRY_USER }}/socialbook-users:${{ github.sha }}
+            ${{ env.REGISTRY_USER }}/socialbook-users:${{ env.BUILD_SHA }}
             ${{ env.REGISTRY_USER }}/socialbook-users:latest
 
       - name: Build and push social
@@ -52,7 +60,7 @@ jobs:
           build-args: APP_ENTRY=dist/apps/social/main.js
           push: true
           tags: |
-            ${{ env.REGISTRY_USER }}/socialbook-social:${{ github.sha }}
+            ${{ env.REGISTRY_USER }}/socialbook-social:${{ env.BUILD_SHA }}
             ${{ env.REGISTRY_USER }}/socialbook-social:latest
 
       - name: Build and push notifications
@@ -62,7 +70,7 @@ jobs:
           build-args: APP_ENTRY=dist/apps/notifications/main.js
           push: true
           tags: |
-            ${{ env.REGISTRY_USER }}/socialbook-notifications:${{ github.sha }}
+            ${{ env.REGISTRY_USER }}/socialbook-notifications:${{ env.BUILD_SHA }}
             ${{ env.REGISTRY_USER }}/socialbook-notifications:latest
 
       - name: Build and push booklists
@@ -72,7 +80,7 @@ jobs:
           build-args: APP_ENTRY=dist/apps/booklists/main.js
           push: true
           tags: |
-            ${{ env.REGISTRY_USER }}/socialbook-booklists:${{ github.sha }}
+            ${{ env.REGISTRY_USER }}/socialbook-booklists:${{ env.BUILD_SHA }}
             ${{ env.REGISTRY_USER }}/socialbook-booklists:latest
 
       - name: Build and push frontend
@@ -81,7 +89,7 @@ jobs:
           context: ./apps/frontend
           push: true
           tags: |
-            ${{ env.REGISTRY_USER }}/socialbook-frontend:${{ github.sha }}
+            ${{ env.REGISTRY_USER }}/socialbook-frontend:${{ env.BUILD_SHA }}
             ${{ env.REGISTRY_USER }}/socialbook-frontend:latest
 
       - name: Update deployment tags
@@ -89,7 +97,9 @@ jobs:
           python - <<'PY'
           from pathlib import Path
 
-          sha = "${{ github.sha }}"
+          import os
+
+          sha = os.environ["BUILD_SHA"]
 
           files = {
               "deploy/backend/values/reviews.yaml": "socialbook-reviews",
@@ -122,5 +132,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add deploy/backend/values/*.yaml deploy/frontend/values.yaml
-          git commit -m "chore: deploy images for ${{ github.sha }} [skip ci]" || exit 0
-          git push
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" != "$BUILD_SHA" ]; then
+            echo "Deployment tags skipped because main has advanced"
+            exit 0
+          fi
+          git commit -m "chore: deploy images for $BUILD_SHA [skip ci]" || exit 0
+          git push origin HEAD:main

@@ -11,6 +11,7 @@ spec:
     path: deploy/argocd
     directory:
       recurse: false
+      exclude: bootstrap-app.yaml
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd

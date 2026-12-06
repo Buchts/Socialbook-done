@@ -5,6 +5,9 @@ image:
 replicaCount: 1
 
 env:
-  MONGODB_URI: mongodb://mongo-vm.example.internal:27017/booklists
-  KEYCLOAK_URL: https://keycloak.example.com
-  KEYCLOAK_REALM: Userenter
+  MONGODB_DB: booklists
+  KEYCLOAK_URL: https://keycloak.204-168-223-99.nip.io
+  SOCIAL_SERVICE_URL: http://socialbook-social:5000
+secretEnv:
+  RABBITMQ_URL: { name: socialbook-data, key: RABBITMQ_URL }
+  INTERNAL_API_KEY: { name: socialbook-data, key: INTERNAL_API_KEY }

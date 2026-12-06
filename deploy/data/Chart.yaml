@@ -1,0 +1,5 @@
+apiVersion: v2
+name: socialbook-data
+description: MongoDB and RabbitMQ for SocialBook
+type: application
+version: 0.1.0

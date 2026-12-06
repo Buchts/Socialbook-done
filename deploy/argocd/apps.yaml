@@ -36,6 +36,10 @@ spec:
       releaseName: socialbook-reviews
       valueFiles:
         - ../values/reviews.yaml
+      valuesObject:
+        env:
+          # In-cluster route to Keycloak for JWKS/token/admin calls (no hairpin via the public host).
+          KEYCLOAK_BACKCHANNEL_URL: http://keycloak.keycloak.svc.cluster.local
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook
@@ -61,6 +65,10 @@ spec:
       releaseName: socialbook-users
       valueFiles:
         - ../values/users.yaml
+      valuesObject:
+        env:
+          # In-cluster route to Keycloak for JWKS/token/admin calls (no hairpin via the public host).
+          KEYCLOAK_BACKCHANNEL_URL: http://keycloak.keycloak.svc.cluster.local
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook
@@ -86,6 +94,10 @@ spec:
       releaseName: socialbook-social
       valueFiles:
         - ../values/social.yaml
+      valuesObject:
+        env:
+          # In-cluster route to Keycloak for JWKS/token/admin calls (no hairpin via the public host).
+          KEYCLOAK_BACKCHANNEL_URL: http://keycloak.keycloak.svc.cluster.local
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook
@@ -111,6 +123,10 @@ spec:
       releaseName: socialbook-notifications
       valueFiles:
         - ../values/notifications.yaml
+      valuesObject:
+        env:
+          # In-cluster route to Keycloak for JWKS/token/admin calls (no hairpin via the public host).
+          KEYCLOAK_BACKCHANNEL_URL: http://keycloak.keycloak.svc.cluster.local
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook
@@ -136,6 +152,10 @@ spec:
       releaseName: socialbook-booklists
       valueFiles:
         - ../values/booklists.yaml
+      valuesObject:
+        env:
+          # In-cluster route to Keycloak for JWKS/token/admin calls (no hairpin via the public host).
+          KEYCLOAK_BACKCHANNEL_URL: http://keycloak.keycloak.svc.cluster.local
   destination:
     server: https://kubernetes.default.svc
     namespace: socialbook

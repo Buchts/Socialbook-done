@@ -1,6 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types, isObjectIdOrHexString } from 'mongoose';
 import { Review, ReviewDocument } from './review.schema';
 
 export type ReviewPayload = {
@@ -13,11 +13,6 @@ export type ReviewPayload = {
   coverUrl?: string;
 };
 
-export type CommentPayload = {
-  user: string;
-  message: string;
-};
-
 @Injectable()
 export class ReviewsService {
   constructor(@InjectModel(Review.name) private reviewModel: Model<ReviewDocument>) {}
@@ -26,19 +21,35 @@ export class ReviewsService {
     return this.reviewModel.find().lean().exec();
   }
 
+  async findFeedPage(cursor?: string, limit = 30): Promise<Review[]> {
+    if (cursor && !isObjectIdOrHexString(cursor)) {
+      throw new BadRequestException('Invalid feed cursor');
+    }
+    const filter = cursor ? { _id: { $lt: new Types.ObjectId(cursor) } } : {};
+    return this.reviewModel.find(filter)
+      .sort({ _id: -1 })
+      .limit(limit + 1)
+      .select('user book rating review status coverUrl created_at')
+      .lean()
+      .exec();
+  }
+
+  async findReadingActivity(user: string): Promise<Review[]> {
+    return this.reviewModel.find({ user })
+      .sort({ created_at: -1 })
+      .select('book status genre rating created_at')
+      .lean()
+      .exec();
+  }
+
   async findByBook(book: string): Promise<Review[]> {
     if (!book) return [];
     return this.reviewModel.find({ book }).sort({ created_at: -1 }).lean().exec();
   }
 
   async findById(reviewId: string) {
-    if (!reviewId) return null;
+    if (!isObjectIdOrHexString(reviewId)) return null;
     return this.reviewModel.findById(reviewId).lean().exec();
-  }
-
-  async deleteByCoverUrl(coverUrl: string) {
-    if (!coverUrl) return;
-    await this.reviewModel.deleteMany({ coverUrl }).exec();
   }
 
   async isCoverValid(coverUrl: string, minBytes: number, minDimension: number) {
@@ -76,19 +87,6 @@ export class ReviewsService {
     });
 
     return created.toObject();
-  }
-
-  async addComment(reviewId: string, payload: CommentPayload) {
-    const comment = {
-      user: payload.user,
-      message: payload.message,
-      created_at: new Date(),
-    };
-    const updated = await this.reviewModel
-      .findByIdAndUpdate(reviewId, { $push: { comments: comment } }, { new: true })
-      .lean()
-      .exec();
-    return updated;
   }
 
   private async checkCoverHead(url: string, minBytes: number, minDimension: number) {

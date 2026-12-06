@@ -11,10 +11,11 @@ service:
   type: ClusterIP
   port: 80
 
+# VITE_KEYCLOAK_* are rendered into runtime-config.js (window.socialbookConfig)
+# by templates/runtime-config.yaml; *_UPSTREAM feed the nginx proxy template.
 env:
-  VITE_API_BASE: /api
-  VITE_KEYCLOAK_URL: https://keycloak.example.com
-  VITE_KEYCLOAK_REALM: Userenter
+  VITE_KEYCLOAK_URL: https://keycloak.204-168-223-99.nip.io
+  VITE_KEYCLOAK_REALM: socialbook
   VITE_KEYCLOAK_CLIENT_ID: socialbook
   REVIEWS_UPSTREAM: socialbook-reviews:5000
   USERS_UPSTREAM: socialbook-users:5000
@@ -22,18 +23,3 @@ env:
   NOTIFICATIONS_UPSTREAM: socialbook-notifications:5000
   BOOKLISTS_UPSTREAM: socialbook-booklists:5000
 
-ingress:
-  className: traefik
-  host: socialbook.example.com
-  tls:
-    enabled: true
-    secretName: socialbook-tls
-
-apiPort: 5000
-
-apiServices:
-  reviews: socialbook-reviews
-  users: socialbook-users
-  social: socialbook-social
-  notifications: socialbook-notifications
-  booklists: socialbook-booklists

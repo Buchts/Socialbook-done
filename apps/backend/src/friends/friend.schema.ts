@@ -14,3 +14,4 @@ export class Friend {
 
 export const FriendSchema = SchemaFactory.createForClass(Friend);
 FriendSchema.index({ ownerId: 1, friendId: 1 }, { unique: true });
+FriendSchema.index({ friendId: 1, createdAt: -1 });

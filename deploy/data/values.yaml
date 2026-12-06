@@ -1,0 +1,8 @@
+credentialsSecret: socialbook-data
+storageClassName: ""
+mongo:
+  image: mongo:8.0
+  storage: 5Gi
+rabbitmq:
+  image: rabbitmq:4.1-management
+  storage: 2Gi

@@ -13,4 +13,3 @@ export class Profile {
 }
 
 export const ProfileSchema = SchemaFactory.createForClass(Profile);
-ProfileSchema.index({ username: 1 }, { unique: true });

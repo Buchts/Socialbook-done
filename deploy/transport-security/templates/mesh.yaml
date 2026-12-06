@@ -1,0 +1,13 @@
+{{- if .Values.mesh.enabled }}
+{{- range .Values.mesh.namespaces }}
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: socialbook-strict
+  namespace: {{ . }}
+spec:
+  mtls:
+    mode: STRICT
+{{- end }}
+{{- end }}

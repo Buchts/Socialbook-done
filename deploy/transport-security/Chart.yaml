@@ -1,0 +1,5 @@
+apiVersion: v2
+name: socialbook-transport-security
+description: Certificate issuer and strict service mesh policies for SocialBook
+type: application
+version: 0.1.0

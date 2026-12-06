@@ -1,33 +1,32 @@
 import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { KeycloakConfig, readKeycloakConfig, realmEndpoint } from './keycloak-config';
 
 type AuthRequest = {
   headers: Record<string, string | string[] | undefined>;
   user?: unknown;
 };
 
+/**
+ * Verifies a Keycloak access token:
+ * - signature against the realm JWKS (fetched over the backchannel URL),
+ * - `iss` equals the public issuer, `aud` contains KEYCLOAK_AUDIENCE,
+ * - `typ` is `Bearer` (rejects ID and refresh tokens).
+ * The verified payload is attached as `request.user`.
+ */
 @Injectable()
 export class KeycloakAuthGuard implements CanActivate {
+  private config?: KeycloakConfig;
   private jwks?: ReturnType<typeof createRemoteJWKSet>;
-  private issuer?: string;
-  private audience?: string;
 
   private ensureConfig() {
-    if (this.jwks && this.issuer) {
+    if (this.config && this.jwks) {
       return;
     }
-
-    const keycloakUrl = process.env.KEYCLOAK_URL;
-    if (!keycloakUrl) {
-      throw new UnauthorizedException('KEYCLOAK_URL is not configured');
-    }
-
-    const realm = process.env.KEYCLOAK_REALM || 'myapp';
-    this.issuer = `${keycloakUrl}/realms/${realm}`;
-    this.audience = process.env.KEYCLOAK_AUDIENCE || undefined;
-    this.jwks = createRemoteJWKSet(
-      new URL(`${this.issuer}/protocol/openid-connect/certs`),
-    );
+    // Throws a plain Error (HTTP 500): missing configuration is a server fault,
+    // not a client authentication failure.
+    this.config = readKeycloakConfig();
+    this.jwks = createRemoteJWKSet(realmEndpoint(this.config, 'protocol/openid-connect/certs'));
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -46,17 +45,21 @@ export class KeycloakAuthGuard implements CanActivate {
       throw new UnauthorizedException('Missing bearer token');
     }
 
+    let payload: Record<string, unknown>;
     try {
-      const verifyOptions = this.audience
-        ? { issuer: this.issuer, audience: this.audience }
-        : { issuer: this.issuer };
-
-      const { payload } = await jwtVerify(token, this.jwks!, verifyOptions);
-
-      request.user = payload;
-      return true;
-    } catch (err) {
+      ({ payload } = await jwtVerify(token, this.jwks!, {
+        issuer: this.config!.issuer,
+        audience: this.config!.audience,
+      }));
+    } catch {
       throw new UnauthorizedException('Invalid or expired token');
     }
+
+    if (payload.typ !== 'Bearer') {
+      throw new UnauthorizedException('Access token required');
+    }
+
+    request.user = payload;
+    return true;
   }
 }

@@ -29,8 +29,12 @@ export class Notification {
   @Prop({ default: false })
   read!: boolean;
 
+  @Prop({ select: false })
+  sourceEventId?: string;
+
   created_at?: Date;
 }
 
 export const NotificationSchema = SchemaFactory.createForClass(Notification);
 NotificationSchema.index({ user: 1, created_at: -1 });
+NotificationSchema.index({ sourceEventId: 1 }, { unique: true, sparse: true });

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import * as https from 'https';
-import type { IncomingHttpHeaders } from 'http';
+import { adminEndpoint, KeycloakConfig, readKeycloakConfig, realmEndpoint } from './keycloak-config';
+import { isSuccess, keycloakRequest, KeycloakHttpResponse, KeycloakRequestError } from './keycloak-http';
 
 type SignupPayload = {
   username: string;
@@ -8,309 +8,176 @@ type SignupPayload = {
   password: string;
   firstName?: string;
   lastName?: string;
-  age?: number | string;
 };
 
-type KeycloakConfig = {
-  url: string;
-  realm: string;
-  clientId: string;
-  clientSecret?: string;
-  adminUsername?: string;
-  adminPassword?: string;
-};
+type AdminConfig = KeycloakConfig & { clientId: string; clientSecret: string };
 
+/** Refresh the service-account token this long before Keycloak expires it. */
+const TOKEN_EXPIRY_MARGIN_MS = 30_000;
+
+/**
+ * Talks to the Keycloak Admin REST API with the confidential
+ * `KEYCLOAK_ADMIN_CLIENT_ID` service account (client-credentials grant).
+ * The service account needs realm-management roles
+ * manage-users, view-users and query-users.
+ */
 @Injectable()
 export class KeycloakAdminService {
-  private config?: KeycloakConfig;
-  private tokenUrl?: URL;
+  private config?: AdminConfig;
+  private cachedToken?: { value: string; expiresAt: number };
 
-  private loadConfig() {
-    if (this.config && this.tokenUrl) {
-      return;
+  private loadConfig(): AdminConfig {
+    if (this.config) {
+      return this.config;
     }
 
-    const url = process.env.KEYCLOAK_URL;
-    const realm = process.env.KEYCLOAK_REALM || 'myapp';
-    const clientId = process.env.KEYCLOAK_ADMIN_CLIENT_ID;
-    const clientSecret = process.env.KEYCLOAK_ADMIN_CLIENT_SECRET;
-    const adminUsername = process.env.KEYCLOAK_ADMIN_USERNAME;
-    const adminPassword = process.env.KEYCLOAK_ADMIN_PASSWORD;
-
-    const hasClientCredentials = Boolean(
-      clientId && clientSecret && clientSecret !== 'CHANGE_ME',
-    );
-    const hasAdminPasswordGrant = Boolean(clientId && adminUsername && adminPassword);
-
-    if (!url || !realm || !clientId || (!hasClientCredentials && !hasAdminPasswordGrant)) {
+    const clientId = process.env.KEYCLOAK_ADMIN_CLIENT_ID?.trim();
+    const clientSecret = process.env.KEYCLOAK_ADMIN_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret || clientSecret === 'CHANGE_ME') {
       throw new Error(
-        'Keycloak admin client is not configured. Set a valid KEYCLOAK_ADMIN_CLIENT_SECRET or provide KEYCLOAK_ADMIN_USERNAME and KEYCLOAK_ADMIN_PASSWORD.',
+        'Keycloak admin client is not configured. Set KEYCLOAK_ADMIN_CLIENT_ID and KEYCLOAK_ADMIN_CLIENT_SECRET.',
       );
     }
 
-    this.config = { url, realm, clientId, clientSecret, adminUsername, adminPassword };
-    this.tokenUrl = new URL(`${url}/realms/${realm}/protocol/openid-connect/token`);
+    this.config = { ...readKeycloakConfig(), clientId, clientSecret };
+    return this.config;
   }
 
   async createUser(payload: SignupPayload) {
-    this.loadConfig();
-    const token = await this.fetchAdminToken();
-    const { url, realm } = this.config!;
-    const endpoint = new URL(`${url}/admin/realms/${realm}/users`);
-
+    const config = this.loadConfig();
     const body = JSON.stringify({
       username: payload.username,
       email: payload.email || undefined,
       firstName: payload.firstName || undefined,
       lastName: payload.lastName || undefined,
       enabled: true,
-      emailVerified: Boolean(payload.email),
-      attributes: payload.age ? { age: [String(payload.age)] } : undefined,
-      credentials: [
-        {
-          type: 'password',
-          value: payload.password,
-          temporary: false,
-        },
-      ],
+      credentials: [{ type: 'password', value: payload.password, temporary: false }],
     });
 
-    const result = await this.request('POST', endpoint, {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    }, body);
-
-    if (result.status < 200 || result.status >= 300) {
-      const detail = result.body || 'Failed to create user';
-      const error = new Error(detail);
-      (error as any).status = result.status;
-      throw error;
-    }
+    const result = await this.authorized('POST', adminEndpoint(config, 'users'), body);
+    this.assertOk(result, 'Failed to create user');
   }
 
   async findUserByUsername(username: string) {
-    this.loadConfig();
-    const token = await this.fetchAdminToken();
-    const { url, realm } = this.config!;
-    const endpoint = new URL(`${url}/admin/realms/${realm}/users`);
+    const config = this.loadConfig();
+    const endpoint = adminEndpoint(config, 'users');
     endpoint.searchParams.set('username', username);
     endpoint.searchParams.set('exact', 'true');
 
-    const result = await this.request('GET', endpoint, {
-      Authorization: `Bearer ${token}`,
-    });
-
-    if (result.status < 200 || result.status >= 300) {
-      const detail = result.body || 'Failed to load user';
-      const error = new Error(detail);
-      (error as any).status = result.status;
-      throw error;
-    }
+    const result = await this.authorized('GET', endpoint);
+    this.assertOk(result, 'Failed to load user');
 
     const users = JSON.parse(result.body || '[]');
-    if (!Array.isArray(users) || users.length === 0) {
-      return null;
-    }
-    return users[0];
+    return Array.isArray(users) && users.length > 0 ? users[0] : null;
   }
 
   async searchUsers(search: string) {
-    this.loadConfig();
-    const token = await this.fetchAdminToken();
-    const { url, realm } = this.config!;
-    const endpoint = new URL(`${url}/admin/realms/${realm}/users`);
+    const config = this.loadConfig();
+    const endpoint = adminEndpoint(config, 'users');
     endpoint.searchParams.set('search', search);
+    endpoint.searchParams.set('max', '20');
 
-    const result = await this.request('GET', endpoint, {
-      Authorization: `Bearer ${token}`,
-    });
-
-    if (result.status < 200 || result.status >= 300) {
-      const detail = result.body || 'Failed to search users';
-      const error = new Error(detail);
-      (error as any).status = result.status;
-      throw error;
-    }
+    const result = await this.authorized('GET', endpoint);
+    this.assertOk(result, 'Failed to search users');
 
     const users = JSON.parse(result.body || '[]');
     if (!Array.isArray(users)) {
       return [];
     }
-
     return users.map((user) => ({
       id: user.id,
       username: user.username,
       firstName: user.firstName,
       lastName: user.lastName,
-      email: user.email,
     }));
   }
 
   async deleteUserByUsername(username: string) {
-    this.loadConfig();
+    const config = this.loadConfig();
     const user = await this.findUserByUsername(username);
     if (!user?.id) {
       return false;
     }
-    const token = await this.fetchAdminToken();
-    const { url, realm } = this.config!;
-    const endpoint = new URL(`${url}/admin/realms/${realm}/users/${user.id}`);
-
-    const result = await this.request('DELETE', endpoint, {
-      Authorization: `Bearer ${token}`,
-    });
-
-    if (result.status === 200 || result.status === 204) {
-      return true;
-    }
-
-    const detail = result.body || 'Failed to delete user';
-    const error = new Error(detail);
-    (error as any).status = result.status;
-    throw error;
+    const result = await this.authorized('DELETE', adminEndpoint(config, `users/${user.id}`));
+    this.assertOk(result, 'Failed to delete user');
+    return true;
   }
 
   async setUserEnabled(username: string, enabled: boolean) {
-    this.loadConfig();
+    const config = this.loadConfig();
     const user = await this.findUserByUsername(username);
     if (!user?.id) {
       return false;
     }
-
-    const token = await this.fetchAdminToken();
-    const { url, realm } = this.config!;
-    const endpoint = new URL(`${url}/admin/realms/${realm}/users/${user.id}`);
-
-    const existing = await this.fetchUserById(user.id, token);
-    const body = JSON.stringify({ ...existing, enabled });
-
-    const result = await this.request(
+    // Keycloak's PUT /users/{id} only updates the fields that are sent.
+    const result = await this.authorized(
       'PUT',
-      endpoint,
-      {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body,
+      adminEndpoint(config, `users/${user.id}`),
+      JSON.stringify({ enabled }),
     );
+    this.assertOk(result, 'Failed to update user');
+    return true;
+  }
 
-    if (result.status === 200 || result.status === 204) {
-      return true;
+  private async authorized(method: string, url: URL, body?: string) {
+    const token = await this.fetchAdminToken();
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+    if (body) {
+      headers['Content-Type'] = 'application/json';
     }
-
-    const detail = result.body || 'Failed to update user';
-    const error = new Error(detail);
-    (error as any).status = result.status;
-    throw error;
+    const result = await this.request(method, url, headers, body);
+    if (result.status === 401) {
+      // Token revoked or realm keys rotated: drop the cache so the next call re-authenticates.
+      this.cachedToken = undefined;
+    }
+    return result;
   }
 
   private async fetchAdminToken() {
-    const { clientId, clientSecret, adminUsername, adminPassword } = this.config!;
-
-    if (clientSecret && clientSecret !== 'CHANGE_ME') {
-      const result = await this.request(
-        'POST',
-        this.tokenUrl!,
-        { 'Content-Type': 'application/x-www-form-urlencoded' },
-        new URLSearchParams({
-          grant_type: 'client_credentials',
-          client_id: clientId,
-          client_secret: clientSecret,
-        }).toString(),
-      );
-
-      if (result.status >= 200 && result.status < 300) {
-        return this.parseAccessToken(result.body);
-      }
-
-      if (!adminUsername || !adminPassword) {
-        throw new Error(
-          `Keycloak token request failed (${result.status}). Check KEYCLOAK_ADMIN_CLIENT_SECRET and ensure client "${clientId}" is confidential with service accounts enabled.`,
-        );
-      }
+    if (this.cachedToken && this.cachedToken.expiresAt > Date.now()) {
+      return this.cachedToken.value;
     }
 
-    if (!adminUsername || !adminPassword) {
-      throw new Error('Keycloak admin password grant is not configured');
-    }
-
-    const fallbackResult = await this.request(
+    const config = this.loadConfig();
+    const result = await this.request(
       'POST',
-      this.tokenUrl!,
+      realmEndpoint(config, 'protocol/openid-connect/token'),
       { 'Content-Type': 'application/x-www-form-urlencoded' },
       new URLSearchParams({
-        grant_type: 'password',
-        client_id: clientId,
-        username: adminUsername,
-        password: adminPassword,
+        grant_type: 'client_credentials',
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
       }).toString(),
     );
 
-    if (fallbackResult.status < 200 || fallbackResult.status >= 300) {
-      throw new Error(
-        `Keycloak token request failed (${fallbackResult.status}). Check admin client credentials and fallback admin username/password.`,
+    if (!isSuccess(result)) {
+      throw new KeycloakRequestError(
+        `Keycloak service-account token request failed (${result.status}). Check that client "${config.clientId}" is confidential with service accounts enabled and the secret is correct.`,
+        result.status,
+        result.body,
       );
     }
 
-    return this.parseAccessToken(fallbackResult.body);
-  }
-
-  private parseAccessToken(body: string) {
-    const data = JSON.parse(body || '{}');
+    const data = JSON.parse(result.body || '{}');
     if (!data.access_token) {
       throw new Error('Keycloak token response missing access_token');
     }
-
-    return data.access_token as string;
+    const lifetimeMs = (Number(data.expires_in) || 60) * 1000;
+    this.cachedToken = {
+      value: data.access_token as string,
+      expiresAt: Date.now() + Math.max(lifetimeMs - TOKEN_EXPIRY_MARGIN_MS, 0),
+    };
+    return this.cachedToken.value;
   }
 
-  private async fetchUserById(userId: string, token: string) {
-    const { url, realm } = this.config!;
-    const endpoint = new URL(`${url}/admin/realms/${realm}/users/${userId}`);
-    const result = await this.request('GET', endpoint, {
-      Authorization: `Bearer ${token}`,
-    });
-
-    if (result.status < 200 || result.status >= 300) {
-      const detail = result.body || 'Failed to load user';
-      const error = new Error(detail);
-      (error as any).status = result.status;
-      throw error;
+  private assertOk(result: KeycloakHttpResponse, message: string) {
+    if (!isSuccess(result)) {
+      throw new KeycloakRequestError(message, result.status, result.body);
     }
-
-    return JSON.parse(result.body || '{}');
   }
 
-  private request(
-    method: string,
-    url: URL,
-    headers: Record<string, string>,
-    body?: string,
-  ) {
-    return new Promise<{ status: number; body: string; headers: IncomingHttpHeaders }>(
-      (resolve, reject) => {
-        const req = https.request(
-          url,
-          { method, headers },
-          (res) => {
-            const chunks: Buffer[] = [];
-            res.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-            res.on('end', () => {
-              resolve({
-                status: res.statusCode || 0,
-                body: Buffer.concat(chunks).toString('utf8'),
-                headers: res.headers,
-              });
-            });
-          },
-        );
-
-        req.on('error', reject);
-        if (body) {
-          req.write(body);
-        }
-        req.end();
-      },
-    );
+  // Indirection kept so tests can stub network calls.
+  private request(method: string, url: URL, headers: Record<string, string>, body?: string) {
+    return keycloakRequest(method, url, headers, body);
   }
 }

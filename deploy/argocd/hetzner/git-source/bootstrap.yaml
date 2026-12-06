@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: socialbook-git-source
+  namespace: argocd
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: socialbook-git-source}
+  template:
+    metadata:
+      labels: {app: socialbook-git-source}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: git-http
+          image: docker.io/library/socialbook-hetzner-git:6ae8c4f751ea-2
+          imagePullPolicy: IfNotPresent
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+          resources:
+            requests: {cpu: 20m, memory: 24Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            runAsNonRoot: true
+          volumeMounts:
+            - {name: repository, mountPath: /git, readOnly: true}
+      volumes:
+        - name: repository
+          hostPath: {path: /root/socialbook-rollout-6ae8c4f751ea/git-export, type: Directory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: socialbook-git-source
+  namespace: argocd
+spec:
+  selector: {app: socialbook-git-source}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: socialbook-git-source
+  namespace: argocd
+spec:
+  podSelector:
+    matchLabels: {app: socialbook-git-source}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: argocd-repo-server}
+      ports: [{protocol: TCP, port: 8080}]

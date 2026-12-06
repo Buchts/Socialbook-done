@@ -1,3 +1,4 @@
+import { ApiBearerAuth, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import {
   Body,
   Controller,
@@ -11,21 +12,53 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Min } from 'class-validator';
+import { usernameFromPayload } from '../auth/current-user';
+import { InternalApiGuard } from '../auth/internal-api.guard';
 import { KeycloakAuthGuard } from '../auth/keycloak.guard';
+import { OptionalKeycloakAuthGuard } from '../auth/optional-keycloak.guard';
 import { BooklistsService } from './booklists.service';
 
-type CreateBooklistPayload = {
-  name: string;
-  description?: string;
-  visibility?: 'public' | 'private' | 'unlisted';
-  coverUrl?: string;
-};
+class CreateBooklistPayload {
+  @ApiProperty()
+  @IsNotEmpty()
+  @IsString()
+  name!: string;
 
-type AddBooklistItemPayload = {
-  bookId: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @ApiPropertyOptional({ enum: ['public', 'private', 'unlisted'] })
+  @IsOptional()
+  @IsIn(['public', 'private', 'unlisted'])
+  visibility?: 'public' | 'private' | 'unlisted';
+
+  @ApiPropertyOptional({ format: 'uri' })
+  @IsOptional()
+  @IsString()
+  coverUrl?: string;
+}
+
+class AddBooklistItemPayload {
+  @ApiProperty()
+  @IsNotEmpty()
+  @IsString()
+  bookId!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
   notes?: string;
+
+  @ApiPropertyOptional({ minimum: 0 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
   position?: number;
-};
+}
 
 type AuthRequest = {
   user?: Record<string, unknown>;
@@ -34,6 +67,11 @@ type AuthRequest = {
 @Controller()
 export class BooklistsController {
   constructor(private readonly booklistsService: BooklistsService) {}
+
+  @Get('booklists/health')
+  serviceHealth() {
+    return { status: 'ok', service: 'booklists', time: new Date().toISOString() };
+  }
 
   @Get('booklists')
   async searchBooklists(@Query('search') search?: string) {
@@ -44,15 +82,20 @@ export class BooklistsController {
     return { booklists: lists };
   }
 
+  @UseGuards(OptionalKeycloakAuthGuard)
   @Get('booklists/:ownerId')
-  async listBooklists(@Param('ownerId') ownerId: string) {
+  async listBooklists(@Param('ownerId') ownerId: string, @Req() req: AuthRequest) {
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.BAD_REQUEST);
     }
-    const lists = await this.booklistsService.findByOwner(ownerId);
+    const viewer = usernameFromPayload(req.user);
+    const lists = viewer === ownerId
+      ? await this.booklistsService.findByOwner(ownerId)
+      : await this.booklistsService.findPublicByOwner(ownerId);
     return { booklists: lists };
   }
 
+  @UseGuards(InternalApiGuard)
   @Get('internal/booklists/public/:ownerId')
   async listPublicBooklists(@Param('ownerId') ownerId: string) {
     if (!ownerId) {
@@ -62,10 +105,12 @@ export class BooklistsController {
     return { booklists: lists };
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Post('booklists')
   async createBooklist(@Body() body: CreateBooklistPayload, @Req() req: AuthRequest) {
-    const ownerId = (req.user?.preferred_username as string) || (req.user?.username as string);
+    const ownerId = usernameFromPayload(req.user);
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
     }
@@ -76,15 +121,20 @@ export class BooklistsController {
     return created;
   }
 
+  @UseGuards(OptionalKeycloakAuthGuard)
   @Get('booklists/:booklistId/items')
-  async listBooklistItems(@Param('booklistId') booklistId: string) {
+  async listBooklistItems(@Param('booklistId') booklistId: string, @Req() req: AuthRequest) {
     if (!booklistId) {
       throw new HttpException({ error: 'Missing booklist' }, HttpStatus.BAD_REQUEST);
     }
-    const items = await this.booklistsService.listItems(booklistId);
+    const viewer = usernameFromPayload(req.user);
+    const items = await this.booklistsService.listItems(booklistId, String(viewer || ''));
+    if (!items) throw new HttpException({ error: 'Booklist not found' }, HttpStatus.NOT_FOUND);
     return { items };
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Post('booklists/:booklistId/items')
   async addBooklistItem(
@@ -92,7 +142,7 @@ export class BooklistsController {
     @Body() body: AddBooklistItemPayload,
     @Req() req: AuthRequest,
   ) {
-    const ownerId = (req.user?.preferred_username as string) || (req.user?.username as string);
+    const ownerId = usernameFromPayload(req.user);
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
     }
@@ -106,10 +156,12 @@ export class BooklistsController {
     return item;
   }
 
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ description: 'Missing, invalid or expired access token' })
   @UseGuards(KeycloakAuthGuard)
   @Delete('booklists/:booklistId')
   async deleteBooklist(@Param('booklistId') booklistId: string, @Req() req: AuthRequest) {
-    const ownerId = (req.user?.preferred_username as string) || (req.user?.username as string);
+    const ownerId = usernameFromPayload(req.user);
     if (!ownerId) {
       throw new HttpException({ error: 'Missing owner' }, HttpStatus.FORBIDDEN);
     }
@@ -128,8 +180,4 @@ export class BooklistsController {
     return { status: 'ok', service: 'booklists', time: new Date().toISOString() };
   }
 
-  @Get('booklists/health')
-  serviceHealth() {
-    return { status: 'ok', service: 'booklists', time: new Date().toISOString() };
-  }
 }

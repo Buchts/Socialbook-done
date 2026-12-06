@@ -8,6 +8,7 @@ import {
   Histogram,
   Registry,
 } from 'prom-client';
+import { readKeycloakConfig } from '../auth/keycloak-config';
 import { getAllowedCorsOrigins } from '../config/cors-origins';
 
 type SwaggerConfig = {
@@ -21,6 +22,10 @@ export function applyCommonAppMiddleware(
   swaggerConfig: SwaggerConfig,
   serviceName: string,
 ) {
+  // Fail fast at startup on missing Keycloak settings instead of answering
+  // every authenticated request with an error.
+  readKeycloakConfig();
+  app.enableShutdownHooks();
   app.setGlobalPrefix('api');
   app.useGlobalPipes(
     new ValidationPipe({
@@ -35,14 +40,9 @@ export function applyCommonAppMiddleware(
     sanitizeObject(req.params);
     next();
   });
-  app.use((_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('X-Neon', new Date().toISOString());
-    next();
-  });
   app.enableCors({
     origin: getAllowedCorsOrigins(),
     allowedHeaders: ['Content-Type', 'Authorization'],
-    exposedHeaders: ['X-Neon'],
   });
 
   const registry = new Registry();
@@ -69,7 +69,7 @@ export function applyCommonAppMiddleware(
     const start = process.hrtime.bigint();
     res.on('finish', () => {
       const duration = Number(process.hrtime.bigint() - start) / 1e9;
-      const route = req.route?.path ?? req.path ?? 'unknown';
+      const route = req.route?.path ?? 'unmatched';
       const labels = {
         service: serviceName,
         method: req.method,

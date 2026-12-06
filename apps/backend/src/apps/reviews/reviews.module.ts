@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AppService } from '../../app.service';
+import { CommentNotificationRelay } from '../../comments/comment-notification-relay.service';
 import { CommentsModule } from '../../comments/comments.module';
 import { DatabaseModule } from '../../database/database.module';
 import { QueueModule } from '../../queue/queue.module';
@@ -17,6 +18,6 @@ import { ReviewsController } from './reviews.controller';
     QueueModule,
   ],
   controllers: [ReviewsController],
-  providers: [AppService, KeycloakAuthGuard],
+  providers: [AppService, CommentNotificationRelay, KeycloakAuthGuard],
 })
 export class ReviewsApiModule {}

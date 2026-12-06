@@ -16,12 +16,18 @@ export class BooklistsClientService {
       this.configService.get<string>('BOOKLISTS_SERVICE_URL') ??
       'http://socialbook-booklists:5000';
     const url = new URL(
-      `/internal/booklists/public/${encodeURIComponent(ownerId)}`,
+      `/api/internal/booklists/public/${encodeURIComponent(ownerId)}`,
       ensureTrailingSlash(baseUrl),
     );
 
+    const key = this.configService.get<string>('INTERNAL_API_KEY');
+    if (!key) {
+      throw new Error('INTERNAL_API_KEY is not configured');
+    }
+
     const response = await fetch(url, {
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(2000),
     });
 
     if (!response.ok) {

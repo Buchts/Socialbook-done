@@ -5,8 +5,12 @@ COPY package*.json ./
 COPY vite.config.js ./
 COPY index.html ./
 COPY src ./src
+COPY public ./public
 
-RUN npm install
+ARG VITE_KEYCLOAK_URL
+ARG VITE_KEYCLOAK_REALM
+ARG VITE_KEYCLOAK_CLIENT_ID
+RUN npm ci
 RUN npm run build
 
 FROM nginx:1.27-alpine

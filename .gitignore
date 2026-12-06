@@ -7,3 +7,10 @@ auth-service/node_modules/
 mongo_data/
 mongodb/
 data/db/
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example

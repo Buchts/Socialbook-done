@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/**']
   pull_request:
     branches: [main]
 
@@ -14,9 +14,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: npm install
+      - run: npm ci
         working-directory: apps/backend
       - run: npm run build
+        working-directory: apps/backend
+      - run: npm test
         working-directory: apps/backend
 
   build-frontend:
@@ -26,7 +28,39 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: npm install
+      - run: npm ci
         working-directory: apps/frontend
       - run: npm run build
         working-directory: apps/frontend
+
+  validate-helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - run: |
+          set -e
+          for chart in data frontend ingress keycloak prometheus grafana transport-security; do
+            helm lint "deploy/$chart"
+          done
+          for service in reviews users social notifications booklists; do
+            helm lint deploy/backend/chart -f "deploy/backend/values/$service.yaml"
+          done
+
+  smoke-compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    needs: [build-backend, build-frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: docker compose up --build --wait --wait-timeout 240
+      - run: node scripts/smoke-compose.mjs
+      - if: failure()
+        run: docker compose logs --tail=80
+      - if: always()
+        run: docker compose down -v

@@ -1,0 +1,10 @@
+acme:
+  enabled: false
+  name: letsencrypt-prod
+  email: ""
+  server: https://acme-v02.api.letsencrypt.org/directory
+  ingressClassName: traefik
+
+mesh:
+  enabled: false
+  namespaces: [socialbook, keycloak, monitoring]

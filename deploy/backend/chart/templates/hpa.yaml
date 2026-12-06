@@ -1,0 +1,23 @@
+{{- if .Values.autoscaling.enabled }}
+# Horizontal Pod Autoscaler: the APIs are stateless (state lives in MongoDB,
+# RabbitMQ and Keycloak), so they can scale out. Requires metrics-server
+# (bundled with k3s) and CPU requests on the container.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ .Release.Name }}
+  minReplicas: {{ .Values.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}

@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, isObjectIdOrHexString } from 'mongoose';
 import { Booklist, BooklistDocument } from './booklist.schema';
 import { BooklistItem, BooklistItemDocument } from './booklist-item.schema';
-import { FriendsService } from '../friends/friends.service';
+import { FollowersClientService } from './followers-client.service';
 import { QueueService } from '../queue/queue.service';
 
 type CreateBooklistPayload = {
@@ -24,7 +24,7 @@ export class BooklistsService {
   constructor(
     @InjectModel(Booklist.name) private readonly booklistModel: Model<BooklistDocument>,
     @InjectModel(BooklistItem.name) private readonly itemModel: Model<BooklistItemDocument>,
-    private readonly friendsService: FriendsService,
+    private readonly followersClient: FollowersClientService,
     private readonly queueService: QueueService,
   ) {}
 
@@ -70,8 +70,9 @@ export class BooklistsService {
   }
 
   async addItem(booklistId: string, addedById: string, payload: AddBooklistItemPayload) {
+    if (!isObjectIdOrHexString(booklistId)) return null;
     const booklist = await this.booklistModel.findById(booklistId);
-    if (!booklist) {
+    if (!booklist || booklist.ownerId !== addedById) {
       return null;
     }
 
@@ -88,11 +89,15 @@ export class BooklistsService {
     return item;
   }
 
-  async listItems(booklistId: string) {
+  async listItems(booklistId: string, viewer: string) {
+    if (!isObjectIdOrHexString(booklistId)) return null;
+    const list = await this.booklistModel.findById(booklistId);
+    if (!list || (list.visibility === 'private' && list.ownerId !== viewer)) return null;
     return this.itemModel.find({ booklistId }).sort({ position: 1, addedAt: -1 }).lean().exec();
   }
 
   async deleteList(booklistId: string, ownerId: string) {
+    if (!isObjectIdOrHexString(booklistId)) return false;
     const list = await this.booklistModel.findById(booklistId);
     if (!list || list.ownerId !== ownerId) {
       return false;
@@ -110,7 +115,7 @@ export class BooklistsService {
       return;
     }
 
-    const followers = await this.friendsService.listFollowers(booklist.ownerId);
+    const followers = await this.followersClient.listFollowers(booklist.ownerId);
     if (followers.length === 0) {
       return;
     }
@@ -129,7 +134,7 @@ export class BooklistsService {
         ? `created a new booklist: ${booklist.name}`
         : `updated the booklist: ${booklist.name}`;
 
-    await Promise.all(
+    await Promise.allSettled(
       followers
         .filter((targetUser) => targetUser && targetUser !== booklist.ownerId)
         .map((targetUser) =>

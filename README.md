@@ -1,41 +1,47 @@
-# Socialbook
+# SocialBook
 
-Minimalized repository layout focused on the deployable application and monitoring stack.
+A reading community: book reviews and comments, a personal shelf and recommendations, public/private booklists, follows and notifications. Built for M7011E *Design of Dynamic Web Systems* as five NestJS microservices with a React frontend, MongoDB, RabbitMQ and Keycloak, deployed to Kubernetes with Helm and Argo CD.
 
-## Structure
+**Course report:** kept in a separate private repository (`Socialbook-Report`) shared with the team and the instructors. It covers architecture, CI/CD, security, monitoring, the database schema and the REQ1–27 checklist.
 
-- `apps/backend` - NestJS backend source
-- `apps/frontend` - React frontend source
-- `deploy/backend` - one reusable backend Helm chart plus per-service values
-- `deploy/frontend` - frontend Helm chart with ingress
-- `deploy/keycloak` - Keycloak Helm chart and its in-cluster PostgreSQL
-- `deploy/ingress` - ingress routing for the live site
-- `deploy/prometheus` - Prometheus Helm chart
-- `deploy/grafana` - Grafana Helm chart
-- `deploy/argocd` - Argo CD applications wiring the charts together
+## Services
 
-## New Repo Bootstrap
+| Service | Responsibility | Entry point |
+| --- | --- | --- |
+| reviews | feed, shelf, recommendations, reviews, comments | `apps/backend/src/apps/reviews` |
+| users | signup, profiles, search, moderation | `apps/backend/src/apps/users` |
+| social | follows | `apps/backend/src/apps/social` |
+| booklists | booklists and items | `apps/backend/src/apps/booklists` |
+| notifications | inbox (RabbitMQ consumer) | `apps/backend/src/apps/notifications` |
+| frontend | React SPA + Nginx | `apps/frontend` |
 
-- Update repo URLs only if you move away from `https://github.com/a-l-a-z-a-r/Socialbook-done.git`
-- Apply `deploy/argocd/bootstrap-app.yaml` to let Argo CD manage this repo
-- Push this reduced repo to the new Git repository before syncing Argo CD
+## Run locally
 
-## Backend Releases
+Requires Docker with the Compose plugin and Node.js 20+.
 
-The backend chart is reused for these services, but each service now has its own image:
+```bash
+docker compose up --build --wait --wait-timeout 240
+node scripts/smoke-compose.mjs
+```
 
-- `socialbook-reviews`
-- `socialbook-users`
-- `socialbook-social`
-- `socialbook-notifications`
-- `socialbook-booklists`
+Open <http://localhost:5173>, create an account and sign in with Keycloak (admin console: <http://localhost:8081>, `local-admin` / `local-dev-keycloak`; local only).
 
-Service-specific values live in `deploy/backend/values`.
+Backend only: `cd apps/backend && npm ci && npm run build && npm test`. Frontend build: `cd apps/frontend && npm ci && npm run build`.
 
-## Notes
+## Repository layout
 
-- MongoDB is expected to run outside Kubernetes.
-- Keycloak is managed from `deploy/keycloak`.
-- RabbitMQ is no longer part of this repository.
-- Old `socialbook-mongo-*` and `socialbook-notifications-worker` Argo CD applications should be removed from the cluster if you want the new repo to be the only deployment source.
-- Generated output, experiments, and legacy deployment assets were intentionally removed.
+```
+apps/backend    NestJS monorepo: one codebase, five service entry points, Jest tests
+apps/frontend   React + Vite SPA, Nginx config, runtime Keycloak config
+deploy/         Helm charts (backend, frontend, data, keycloak, ingress, prometheus,
+                grafana, transport-security) and Argo CD applications
+docs/           Detailed reference documentation
+load-testing/   k6 load test
+scripts/        Compose smoke test
+```
+
+## Documentation
+
+- [Architecture](docs/architecture.md) · [Keycloak and authentication](docs/keycloak.md) · [API contracts](docs/api.md)
+- [Database](docs/database.md) · [Performance](docs/performance.md) · [Deployment and certificates](docs/deployment.md) · [Hetzner evidence](docs/hetzner.md)
+- [Security, privacy and ethics](docs/privacy.md) · [Proposal](docs/proposal.md)

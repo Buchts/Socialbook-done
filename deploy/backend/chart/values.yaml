@@ -10,7 +10,24 @@ service:
   port: 5000
 
 env:
-  MONGODB_URI: mongodb://mongo-vm.example.internal:27017/reviews
-  KEYCLOAK_URL: https://keycloak.example.com
-  KEYCLOAK_REALM: Userenter
+  # KEYCLOAK_URL (public issuer) is set per service in ../values/*.yaml.
+  # Optional: KEYCLOAK_BACKCHANNEL_URL, an in-cluster Keycloak address used for
+  # JWKS/token/admin calls instead of the public host.
+  KEYCLOAK_REALM: socialbook
   KEYCLOAK_PUBLIC_CLIENT_ID: socialbook
+  KEYCLOAK_AUDIENCE: socialbook
+
+secretEnv:
+  MONGODB_URI: { name: socialbook-data, key: MONGODB_URI }
+
+resources:
+  requests: { cpu: 50m, memory: 96Mi }
+  limits: { memory: 256Mi }
+
+# Optional HPA (templates/hpa.yaml). When enabled, replicaCount is ignored so
+# Argo CD self-heal does not fight the autoscaler.
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70

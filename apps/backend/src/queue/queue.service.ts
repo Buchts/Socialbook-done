@@ -1,219 +1,147 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import amqplib = require('amqplib');
 import { Channel, Connection, ConsumeMessage } from 'amqplib';
+import { randomUUID } from 'node:crypto';
 import { validateAgainstSchema } from '../schema/schema-validator';
 
-type ReviewCreatedPayload = {
-  user?: string;
-  book?: string;
-  rating?: number;
-  review?: string;
-  status?: string;
-  created_at?: string;
-  coverUrl?: string;
-};
+const exchange = 'socialbook.events';
+const notificationsQueue = 'socialbook.notification-delivery';
+const schemas = {
+  'review.created': 'events/review-created.schema.json',
+  'review.commented': 'events/review-commented.schema.json',
+  'booklist.updated': 'events/booklist-updated.schema.json',
+  'import.requested': 'events/import-requested.schema.json',
+} as const;
 
-type ImportRequestedPayload = {
-  query: string;
-  source?: string;
-  requestedBy?: string;
-};
+export type EventTopic = keyof typeof schemas;
 
-type ReviewCommentedPayload = {
-  reviewId: string;
-  commentId: string;
-  parentCommentId?: string;
-  user: string;
-  message: string;
-  targetUser: string;
-};
-
-type BooklistUpdatedPayload = {
-  ownerId: string;
-  targetUser: string;
-  booklistId: string;
-  booklistName: string;
-  action: 'created' | 'item_added';
-  message: string;
-};
+type EventHandler = (
+  topic: EventTopic, id: string, payload: Record<string, unknown>,
+) => Promise<void>;
 
 @Injectable()
-export class QueueService implements OnModuleInit, OnModuleDestroy {
+export class QueueService implements OnModuleDestroy {
   private readonly logger = new Logger(QueueService.name);
-  private connection: Connection | null = null;
-  private channel: Channel | null = null;
+  private readonly url = process.env.RABBITMQ_URL;
+  private connection?: Connection;
+  private channel?: Channel;
+  private connecting?: Promise<Channel>;
+  private stopped = false;
 
-  private readonly exchange = 'socialbook.events';
-  private readonly queues = {
-    notifications: 'socialbook.notifications',
-    recommendations: 'socialbook.recommendations',
-    imports: 'socialbook.imports',
-    fanout: 'socialbook.feed-fanout',
-    comments: 'socialbook.comments',
-  };
-  private readonly routingKeys = {
-    reviewCreated: 'review.created',
-    importRequested: 'import.requested',
-    commentCreated: 'review.commented',
-    booklistUpdated: 'booklist.updated',
-  };
-
-  private getRabbitUrl() {
-    return (
-      process.env.RABBITMQ_URL ||
-      'amqp://admin:HelloWorld123@rabbitmq-service-api.rabbitmq.svc.cluster.local:5672'
-    );
-  }
-
-  async onModuleInit() {
-    try {
-      await this.connect();
-      await this.startConsumers();
-    } catch (err) {
-      this.logger.warn(`RabbitMQ unavailable: ${(err as Error).message}`);
-    }
+  get configured() {
+    return Boolean(this.url);
   }
 
   async onModuleDestroy() {
-    try {
-      await this.channel?.close();
-      await this.connection?.close();
-    } catch (err) {
-      this.logger.warn(`RabbitMQ shutdown issue: ${(err as Error).message}`);
-    }
+    this.stopped = true;
+    await this.connection?.close().catch(() => undefined);
   }
 
-  async publishReviewCreated(payload: ReviewCreatedPayload) {
-    return this.publish(
-      this.routingKeys.reviewCreated,
-      payload,
-      'events/review-created.schema.json',
-    );
+  publishReviewCreated(payload: Record<string, unknown>) {
+    return this.publish('review.created', payload);
   }
 
-  async publishReviewCommented(payload: ReviewCommentedPayload) {
-    return this.publish(
-      this.routingKeys.commentCreated,
-      payload,
-      'events/review-commented.schema.json',
-    );
+  publishReviewCommented(payload: Record<string, unknown>, id: string) {
+    return this.publish('review.commented', payload, id);
   }
 
-  async enqueueImport(payload: ImportRequestedPayload) {
-    return this.publish(
-      this.routingKeys.importRequested,
-      payload,
-      'events/import-requested.schema.json',
-    );
+  publishBooklistUpdated(payload: Record<string, unknown>) {
+    return this.publish('booklist.updated', payload);
   }
 
-  async publishBooklistUpdated(payload: BooklistUpdatedPayload) {
-    return this.publish(
-      this.routingKeys.booklistUpdated,
-      payload,
-      'events/booklist-updated.schema.json',
-    );
+  enqueueImport(payload: Record<string, unknown>) {
+    return this.publish('import.requested', payload);
   }
 
-  private async connect() {
-    if (this.connection) return;
-    const url = this.getRabbitUrl();
-    this.logger.log(`Connecting to RabbitMQ at ${url}`);
-    this.connection = await amqplib.connect(url);
-    this.channel = await this.connection.createChannel();
-    await this.channel.assertExchange(this.exchange, 'topic', { durable: true });
-    await this.channel.assertQueue(this.queues.notifications, { durable: true });
-    await this.channel.assertQueue(this.queues.recommendations, { durable: true });
-    await this.channel.assertQueue(this.queues.imports, { durable: true });
-    await this.channel.assertQueue(this.queues.fanout, { durable: true });
-    await this.channel.assertQueue(this.queues.comments, { durable: true });
-    await this.channel.bindQueue(this.queues.notifications, this.exchange, this.routingKeys.reviewCreated);
-    await this.channel.bindQueue(this.queues.notifications, this.exchange, this.routingKeys.booklistUpdated);
-    await this.channel.bindQueue(this.queues.recommendations, this.exchange, this.routingKeys.reviewCreated);
-    await this.channel.bindQueue(this.queues.fanout, this.exchange, this.routingKeys.reviewCreated);
-    await this.channel.bindQueue(this.queues.imports, this.exchange, this.routingKeys.importRequested);
-    await this.channel.bindQueue(this.queues.comments, this.exchange, this.routingKeys.commentCreated);
+  async startNotificationConsumer(handler: EventHandler) {
+    const channel = await this.getChannel();
+    await channel.prefetch(10);
+    await channel.consume(notificationsQueue, (message: ConsumeMessage | null) => {
+      if (message) void this.handleMessage(channel, message, handler);
+    });
+    return new Promise<void>((resolve) => channel.once('close', resolve));
   }
 
-  private async publish(
-    routingKey: string,
-    payload: Record<string, unknown>,
-    schemaPath: string,
-  ) {
-    if (!this.channel) {
-      this.logger.warn('RabbitMQ channel not ready; skipping publish.');
-      return;
-    }
-    const validation = validateAgainstSchema(schemaPath, payload);
+  private async publish(topic: EventTopic, payload: Record<string, unknown>, id: string = randomUUID()) {
+    if (!this.configured) return false;
+    const validation = validateAgainstSchema(schemas[topic], payload);
     if (!validation.valid) {
-      this.logger.warn(`Invalid payload for ${routingKey}: ${validation.error}`);
+      this.logger.warn('Invalid event for ' + topic);
+      return false;
+    }
+
+    const channel = await this.getChannel();
+    await new Promise<void>((resolve, reject) => {
+      channel.publish(exchange, topic, Buffer.from(JSON.stringify(payload)), {
+        persistent: true,
+        contentType: 'application/json',
+        messageId: id,
+      }, (error: Error | null) => error ? reject(error) : resolve());
+    });
+    return true;
+  }
+
+  private async getChannel(): Promise<Channel> {
+    if (this.stopped || !this.url) throw new Error('RabbitMQ is unavailable');
+    if (this.channel) return this.channel;
+    this.connecting ??= this.connect(this.url).finally(() => { this.connecting = undefined; });
+    return this.connecting;
+  }
+
+  private async connect(url: string): Promise<Channel> {
+    // Limit the time a producer waits on an unavailable broker.
+    const connection: Connection = await amqplib.connect(url, { timeout: 5000 });
+    this.connection = connection;
+    connection.on('error', () => this.logger.warn('RabbitMQ connection error'));
+    try {
+      const channel: Channel = await connection.createConfirmChannel();
+      channel.on('error', () => this.logger.warn('RabbitMQ channel error'));
+      channel.once('close', () => {
+        if (this.channel === channel) this.channel = undefined;
+        void connection.close().catch(() => undefined);
+      });
+      await channel.assertExchange(exchange, 'topic', { durable: true });
+      await channel.assertQueue('socialbook.notification-dead-letter', { durable: true });
+      await channel.assertQueue(notificationsQueue, {
+        durable: true,
+        arguments: { 'x-dead-letter-exchange': '', 'x-dead-letter-routing-key': 'socialbook.notification-dead-letter' },
+      });
+      await channel.bindQueue(notificationsQueue, exchange, 'review.commented');
+      await channel.bindQueue(notificationsQueue, exchange, 'booklist.updated');
+      await channel.assertQueue('socialbook.imports', { durable: true });
+      await channel.bindQueue('socialbook.imports', exchange, 'import.requested');
+      if (this.stopped) throw new Error('Queue service is stopping');
+      this.channel = channel;
+      return channel;
+    } catch (error) {
+      await connection.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async handleMessage(channel: Channel, message: ConsumeMessage, handler: EventHandler) {
+    const topic = message.fields.routingKey;
+    const id = message.properties.messageId;
+    let payload: Record<string, unknown>;
+    try {
+      if (topic !== 'review.commented' && topic !== 'booklist.updated') throw new Error('Unexpected topic');
+      payload = JSON.parse(message.content.toString());
+      if (!id || !validateAgainstSchema(schemas[topic], payload).valid) throw new Error('Invalid event');
+    } catch {
+      this.logger.warn('Dead-lettering invalid notification event');
+      if (this.channel === channel) channel.nack(message, false, false);
       return;
     }
-    const body = Buffer.from(JSON.stringify(payload));
-    this.channel.publish(this.exchange, routingKey, body, { persistent: true });
-  }
-
-  private async startConsumers() {
-    if (!this.channel) return;
-    await this.channel.consume(this.queues.notifications, (msg: ConsumeMessage | null) =>
-      this.handleMessage(msg, 'notifications'),
-    );
-    await this.channel.consume(this.queues.recommendations, (msg: ConsumeMessage | null) =>
-      this.handleMessage(msg, 'recommendations'),
-    );
-    await this.channel.consume(this.queues.imports, (msg: ConsumeMessage | null) =>
-      this.handleMessage(msg, 'imports'),
-    );
-    await this.channel.consume(this.queues.fanout, (msg: ConsumeMessage | null) =>
-      this.handleMessage(msg, 'fanout'),
-    );
-    await this.channel.consume(this.queues.comments, (msg: ConsumeMessage | null) =>
-      this.handleMessage(msg, 'comments'),
-    );
-  }
-
-  private handleMessage(message: ConsumeMessage | null, queue: string) {
-    if (!message || !this.channel) return;
     try {
-      const payload = JSON.parse(message.content.toString());
-      const schemaPath =
-        queue === 'notifications'
-          ? this.getNotificationsSchema(payload as Record<string, unknown>)
-          : this.getQueueSchema(queue);
-      if (schemaPath) {
-        const validation = validateAgainstSchema(schemaPath, payload);
-        if (!validation.valid) {
-          throw new Error(validation.error);
-        }
-      }
-      this.logger.log(`[${queue}] ${JSON.stringify(payload)}`);
-      this.channel.ack(message);
-    } catch (err) {
-      this.logger.error(`[${queue}] failed to process message`, err as Error);
-      this.channel.nack(message, false, false);
+      await handler(topic, id, payload);
+      if (this.channel === channel) channel.ack(message);
+    } catch {
+      // Retry once (transient DB hiccup); a message that fails again is
+      // dead-lettered instead of looping forever.
+      const retry = !message.fields.redelivered;
+      this.logger.warn(retry ? 'Notification write failed; retrying once' : 'Notification write failed again; dead-lettering');
+      if (retry) await new Promise((resolve) => setTimeout(resolve, 2000));
+      if (this.channel === channel) channel.nack(message, false, retry);
     }
-  }
-
-  private getQueueSchema(queue: string) {
-    if (queue === 'notifications') {
-      return null;
-    }
-    if (queue === 'recommendations' || queue === 'fanout') {
-      return 'events/review-created.schema.json';
-    }
-    if (queue === 'imports') {
-      return 'events/import-requested.schema.json';
-    }
-    if (queue === 'comments') {
-      return 'events/review-commented.schema.json';
-    }
-    return null;
-  }
-
-  private getNotificationsSchema(payload: Record<string, unknown>) {
-    if (payload.booklistId) {
-      return 'events/booklist-updated.schema.json';
-    }
-    return 'events/review-created.schema.json';
   }
 }

@@ -1,66 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { getKeycloak } from './keycloak';
-import { hasKeycloakConfig, keycloakConfig } from './keycloak-config';
+import { apiUrl, authFetch } from './api/client';
+import { useKeycloakAuth } from './auth/useKeycloakAuth';
+import { hasKeycloakConfig } from './keycloak-config';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
-const ADMIN_ROLES = ['realm-admin', 'real-admin', 'admin'];
-const apiUrl = (path) => {
-  const base = API_BASE.endsWith('/') ? API_BASE.slice(0, -1) : API_BASE;
-  return `${base}${path}`;
-};
+// Must match ADMIN_ROLE in apps/backend/src/apps/users/users.controller.ts.
+const ADMIN_ROLE = 'admin';
 
 const DASHBOARD_PATH = '/dashboard';
 const BOOKLISTS_PATH = '/booklists';
 const keyFor = (item) =>
   item.id || item._id || `${item.user ?? 'anon'}-${item.book ?? 'untitled'}-${item.created_at ?? ''}`;
-const AUTH_DISABLED = false;
 const MIN_COVER_BYTES = 2048;
 const COVER_TIMEOUT_MS = 5000;
 const AUTH_NOTICE_TIMEOUT_MS = 5000;
-
-const authFetch = async (path, token, options = {}) => {
-  if (!token) {
-    throw new Error('Missing access token');
-  }
-
-  const response = await fetch(apiUrl(path), {
-    ...options,
-    headers: {
-      ...(options.headers || {}),
-      Authorization: `Bearer ${token}`,
-    },
-  });
-
-  if (!response.ok) {
-    const message = await response.text();
-    throw new Error(message || `Request failed: ${response.status}`);
-  }
-
-  return response.json();
-};
-
-const decodeTokenPayload = (token) => {
-  if (!token) return null;
-  const parts = token.split('.');
-  if (parts.length < 2) return null;
-  try {
-    const payload = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'));
-    return JSON.parse(payload);
-  } catch {
-    return null;
-  }
-};
-
-const getTokenRoles = (token) => {
-  const payload = decodeTokenPayload(token);
-  if (!payload) return [];
-  const realmRoles = payload.realm_access?.roles || [];
-  const resourceAccess = payload.resource_access || {};
-  const resourceRoles = Object.values(resourceAccess).flatMap(
-    (entry) => entry?.roles || [],
-  );
-  return Array.from(new Set([...realmRoles, ...resourceRoles]));
-};
 
 const getPathname = (value) => {
   try {
@@ -127,18 +79,40 @@ const formatRefreshTime = (value) => {
 
 const App = () => {
   const canvasRef = useRef(null);
-  const initAuthRef = useRef(false);
-  const [authState, setAuthState] = useState({ loading: true, authenticated: false });
   const [profile, setProfile] = useState(null);
-  const [authError, setAuthError] = useState('');
+  const {
+    authState,
+    authError,
+    setAuthError,
+    getToken,
+    getFreshToken,
+    login,
+    logout,
+    roles,
+  } = useKeycloakAuth({
+    onAuthenticated: (keycloak) => {
+      keycloak
+        .loadUserProfile()
+        .then((profileData) => {
+          setProfile(profileData);
+          const username = profileData?.username || profileData?.preferred_username;
+          if (username && window.location.pathname === '/') {
+            navigate(DASHBOARD_PATH);
+          }
+        })
+        .catch(() => {
+          setAuthError('Unable to load user profile.');
+        });
+      loadFeed(keycloak.token);
+    },
+  });
   const [authNotice, setAuthNotice] = useState(null);
   const [feed, setFeed] = useState([]);
+  const [nextFeedCursor, setNextFeedCursor] = useState('');
+  const [loadingFeedPage, setLoadingFeedPage] = useState(false);
   const [feedSource, setFeedSource] = useState('feed');
   const [authView, setAuthView] = useState('signin');
   const [path, setPath] = useState(window.location.pathname);
-  const [localToken, setLocalToken] = useState('');
-  const [loginState, setLoginState] = useState({ loading: false, error: '' });
-  const [loginForm, setLoginForm] = useState({ username: '', password: '' });
   const [signupState, setSignupState] = useState({ loading: false, error: '', success: false });
   const [signupForm, setSignupForm] = useState({
     username: '',
@@ -146,7 +120,6 @@ const App = () => {
     password: '',
     firstName: '',
     lastName: '',
-    age: '',
   });
   const [profileState, setProfileState] = useState({ loading: false, error: '', data: null });
   const [booklists, setBooklists] = useState([]);
@@ -293,7 +266,7 @@ const App = () => {
     setPath(nextPath);
   };
 
-  const getActiveToken = () => localToken || getKeycloak().token;
+  const getActiveToken = getToken;
   const profileMatch = path.match(/^\/profile\/([^/]+)$/);
   const profileUsername = profileMatch ? decodeURIComponent(profileMatch[1]) : '';
   const bookMatch = path.match(/^\/book\/(.+)$/);
@@ -303,73 +276,15 @@ const App = () => {
   const isBooklistsView = path === BOOKLISTS_PATH;
 
   useEffect(() => {
-    if (!hasKeycloakConfig()) {
-      setAuthError(
-        'Missing Keycloak configuration. Set VITE_KEYCLOAK_URL, VITE_KEYCLOAK_REALM, and VITE_KEYCLOAK_CLIENT_ID.',
-      );
-      setAuthState({ loading: false, authenticated: false });
-      return;
-    }
-
-    if (initAuthRef.current) {
-      return;
-    }
-    initAuthRef.current = true;
-
-    const keycloak = getKeycloak();
-
-    keycloak
-      .init({
-        onLoad: 'check-sso',
-        checkLoginIframe: false,
-      })
-      .then((authenticated) => {
-        setAuthState({ loading: false, authenticated });
-        if (!authenticated) return;
-
-        keycloak
-          .loadUserProfile()
-          .then((profileData) => {
-            setProfile(profileData);
-            const username = profileData?.username || profileData?.preferred_username;
-            if (username && window.location.pathname === '/') {
-              navigate(DASHBOARD_PATH);
-            }
-          })
-          .catch(() => {
-            setAuthError('Unable to load user profile.');
-          });
-
-        loadFeed(keycloak.token);
-      })
-      .catch((err) => {
-        console.error('Keycloak initialization error:', err);
-        setAuthError('Failed to initialize authentication.');
-        setAuthState({ loading: false, authenticated: false });
-      });
-
-    const refreshInterval = setInterval(() => {
-      if (!keycloak.authenticated) return;
-      keycloak
-        .updateToken(70)
-        .catch(() => {
-          setAuthError('Session expired. Please log in again.');
-        });
-    }, 60000);
-
-    return () => clearInterval(refreshInterval);
-  }, []);
-
-  useEffect(() => {
     if (!profileUsername) return;
     fetchProfile(profileUsername);
     fetchBooklists(profileUsername);
-  }, [profileUsername, localToken]);
+  }, [profileUsername]);
 
   useEffect(() => {
     if (!profile?.username && !profile?.preferred_username) return;
     fetchBooklists(profile?.username || profile?.preferred_username);
-  }, [profile?.username, profile?.preferred_username, localToken]);
+  }, [profile?.username, profile?.preferred_username]);
 
   useEffect(() => {
     if (!booklists.length) {
@@ -454,9 +369,13 @@ const App = () => {
   }, [isFriendsView]);
 
   useEffect(() => {
-    if (!isNotificationsView) return;
+    if (!isNotificationsView || !authState.authenticated) return;
     fetchNotifications();
-  }, [isNotificationsView]);
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchNotifications(false);
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [isNotificationsView, authState.authenticated]);
 
   useEffect(() => {
     const query = searchQuery.trim();
@@ -508,15 +427,12 @@ const App = () => {
 
   const loadFeed = async (tokenOverride) => {
     try {
-      const keycloak = getKeycloak();
-      const token = tokenOverride || localToken || keycloak.token;
+      const token = tokenOverride || (await getFreshToken());
       if (!token) {
         throw new Error('Missing access token');
       }
-      if (keycloak.authenticated && !tokenOverride) {
-        await keycloak.updateToken(70);
-      }
       const feedRes = await authFetch('/feed', token);
+      setNextFeedCursor(feedRes?.nextCursor || '');
       const items = Array.isArray(feedRes?.feed) ? feedRes.feed : [];
       if (items.length > 0) {
         setFeed(items);
@@ -546,6 +462,23 @@ const App = () => {
     }
   };
 
+  const loadNextFeedPage = async () => {
+    if (!nextFeedCursor || loadingFeedPage) return;
+    setLoadingFeedPage(true);
+    try {
+      const data = await authFetch('/feed?cursor=' + encodeURIComponent(nextFeedCursor), getActiveToken());
+      setFeed((previous) => {
+        const ids = new Set(previous.map((item) => item.id));
+        return [...previous, ...data.feed.filter((item) => !ids.has(item.id))];
+      });
+      setNextFeedCursor(data.nextCursor || '');
+    } catch (error) {
+      setAuthError(error.message || 'Unable to load more reviews.');
+    } finally {
+      setLoadingFeedPage(false);
+    }
+  };
+
   const handleFindBooks = () => {
     setSearchQuery('');
     loadFeed();
@@ -571,61 +504,12 @@ const App = () => {
     return `${item.book} was ${status} by ${user} with ${ratingText}.`;
   };
 
-  const handleLogin = () => {
-    const keycloak = getKeycloak();
-    keycloak.login({
-      idpHint: 'github',
-      redirectUri: window.location.href,
-    });
-  };
-
-  const handleKeycloakLogin = () => {
-    const keycloak = getKeycloak();
-    keycloak.login({ redirectUri: window.location.href });
-  };
+  const handleKeycloakLogin = login;
 
   const handleLogout = () => {
-    getKeycloak().logout();
-    setLocalToken('');
     setProfile(null);
-    setAuthState({ loading: false, authenticated: false });
+    logout();
     navigate(DASHBOARD_PATH);
-  };
-
-  const handleLoginChange = (event) => {
-    const { name, value } = event.target;
-    setLoginForm((prev) => ({ ...prev, [name]: value }));
-  };
-
-  const handlePasswordLogin = async (event) => {
-    event.preventDefault();
-    setLoginState({ loading: true, error: '' });
-    try {
-      const response = await fetch(apiUrl('/login'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(loginForm),
-      });
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || `Login failed: ${response.status}`);
-      }
-      const data = await response.json();
-      if (!data?.access_token) {
-        throw new Error('Missing access token');
-      }
-      setLocalToken(data.access_token);
-      setProfile({ username: loginForm.username });
-      setAuthState({ loading: false, authenticated: true });
-      setLoginState({ loading: false, error: '' });
-      setAuthNotice(null);
-      navigate(DASHBOARD_PATH);
-      loadFeed(data.access_token);
-    } catch (err) {
-      const message = err.message || 'Login failed.';
-      setLoginState({ loading: false, error: message });
-      showAuthNotice(message);
-    }
   };
 
   const handleBooklistChange = (event) => {
@@ -929,13 +813,13 @@ const App = () => {
     }
   };
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = async (showLoading = true) => {
     const token = getActiveToken();
     if (!token) {
       setNotificationsState({ loading: false, error: 'Sign in to see notifications.', items: [] });
       return;
     }
-    setNotificationsState((prev) => ({ ...prev, loading: true, error: '' }));
+    if (showLoading) setNotificationsState((prev) => ({ ...prev, loading: true, error: '' }));
     try {
       const data = await authFetch('/notifications', token);
       const items = Array.isArray(data?.notifications) ? data.notifications : [];
@@ -951,7 +835,10 @@ const App = () => {
 
   const fetchBooklists = async (username) => {
     try {
-      const response = await fetch(apiUrl(`/booklists/${username}`));
+      const token = getActiveToken();
+      const response = await fetch(apiUrl(`/booklists/${encodeURIComponent(username)}`), {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
       if (!response.ok) {
         const message = await response.text();
         throw new Error(message || `Booklists request failed: ${response.status}`);
@@ -966,7 +853,10 @@ const App = () => {
   const fetchBooklistItems = async (booklistId) => {
     setBooklistItemsState({ loading: true, error: '' });
     try {
-      const response = await fetch(apiUrl(`/booklists/${booklistId}/items`));
+      const token = getActiveToken();
+      const response = await fetch(apiUrl(`/booklists/${booklistId}/items`), {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
       if (!response.ok) {
         const message = await response.text();
         throw new Error(message || `Booklist items request failed: ${response.status}`);
@@ -1193,7 +1083,7 @@ const App = () => {
         ),
       )
     : [];
-  const isAdmin = getTokenRoles(getActiveToken()).some((role) => ADMIN_ROLES.includes(role));
+  const isAdmin = roles.includes(ADMIN_ROLE);
   const rootClassName = isAdmin ? 'admin-mode' : '';
 
   return (
@@ -1282,18 +1172,6 @@ const App = () => {
                     />
                   </label>
                   <label className="field">
-                    <span className="meta">Age</span>
-                    <input
-                      name="age"
-                      type="number"
-                      min="13"
-                      value={signupForm.age}
-                      onChange={handleSignupChange}
-                      autoComplete="bday-year"
-                      required
-                    />
-                  </label>
-                  <label className="field">
                     <span className="meta">Username</span>
                     <input
                       name="username"
@@ -1328,6 +1206,7 @@ const App = () => {
                   <button className="primary" type="submit" disabled={signupState.loading}>
                     {signupState.loading ? 'Creating...' : 'Create account'}
                   </button>
+                  <p className="meta">Your username appears on public reviews. Choose private visibility for lists you want to keep to yourself.</p>
                 </form>
               </div>
             </section>
@@ -1339,17 +1218,10 @@ const App = () => {
               <p className="lede">Log in to see your personalized reading feed.</p>
                 {authError && <p className="empty-state">{authError}</p>}
                 <div className="actions">
-                  <button
-                    className="danger-login-button"
-                    type="button"
-                    onClick={(event) => event.preventDefault()}
-                  >
-                    Do Not Press
-                  </button>
                   {hasConfig && (
                     <>
-                      <button className="cta" type="button" onClick={handleLogin}>
-                        Continue with GitHub
+                      <button className="cta" type="button" onClick={handleKeycloakLogin}>
+                        Sign in with Keycloak
                       </button>
                       <button className="primary" type="button" onClick={() => setAuthView('signup')}>
                         Create account
@@ -1357,37 +1229,6 @@ const App = () => {
                     </>
                   )}
                 </div>
-              </div>
-              <div className="panel shadow">
-                <p className="label">Sign in</p>
-                <h3>Username & password</h3>
-                <p className="meta">Sign in with your username and password.</p>
-                <form className="form vertical" onSubmit={handlePasswordLogin}>
-                  <label className="field">
-                    <span className="meta">Username</span>
-                    <input
-                      name="username"
-                      value={loginForm.username}
-                      onChange={handleLoginChange}
-                      autoComplete="username"
-                      required
-                    />
-                  </label>
-                  <label className="field">
-                    <span className="meta">Password</span>
-                    <input
-                      name="password"
-                      type="password"
-                      value={loginForm.password}
-                      onChange={handleLoginChange}
-                      autoComplete="current-password"
-                      required
-                    />
-                  </label>
-                  <button className="primary" type="submit" disabled={loginState.loading}>
-                    {loginState.loading ? 'Signing in...' : 'Sign in'}
-                  </button>
-                </form>
               </div>
             </section>
           )}
@@ -1676,10 +1517,10 @@ const App = () => {
                           <p className="title">
                             {item.type === 'booklist.updated'
                               ? `${item.actor || 'Someone'} updated a booklist`
-                              : `${item.actor || 'Someone'} replied to your comment`}
+                              : `${item.actor || 'Someone'} ${item.message || 'sent a notification'}`}
                           </p>
                           <p className="meta">
-                            {item.message || (item.type === 'booklist.updated' ? 'Booklist updated' : 'New reply')}
+                            {item.type === 'booklist.updated' ? item.message : null}
                           </p>
                         </div>
                         <span className="meta">{formatRefreshTime(item.created_at)}</span>
@@ -2384,6 +2225,11 @@ const App = () => {
                         );
                       })}
                     </ul>
+                  )}
+                  {nextFeedCursor && (
+                    <button className="ghost" type="button" disabled={loadingFeedPage} onClick={loadNextFeedPage}>
+                      {loadingFeedPage ? 'Loading…' : 'Load more reviews'}
+                    </button>
                   )}
                 </section>
               </>

@@ -3,6 +3,7 @@ host: socialbook.204-168-223-99.nip.io
 
 tls:
   enabled: true
+  clusterIssuer: letsencrypt-prod
   secretName: socialbook-tls
 
 services:

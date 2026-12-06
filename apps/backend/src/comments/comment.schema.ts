@@ -17,9 +17,23 @@ export class Comment {
   @Prop()
   parentCommentId?: string;
 
+  @Prop({ select: false })
+  notificationTarget?: string;
+
+  @Prop({ select: false })
+  notificationPending?: boolean;
+
+  /** Set when the comment's notification event failed validation (kept for inspection). */
+  @Prop({ select: false })
+  notificationFailed?: boolean;
+
   created_at?: Date;
 }
 
 export const CommentSchema = SchemaFactory.createForClass(Comment);
 CommentSchema.index({ reviewId: 1, created_at: -1 });
 CommentSchema.index({ parentCommentId: 1 });
+CommentSchema.index(
+  { notificationPending: 1, _id: 1 },
+  { partialFilterExpression: { notificationPending: true } },
+);

@@ -1,0 +1,16 @@
+{{- if .Values.acme.enabled }}
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: {{ .Values.acme.name }}
+spec:
+  acme:
+    email: {{ required "Set acme.email to the certificate operator email" .Values.acme.email | quote }}
+    server: {{ .Values.acme.server }}
+    privateKeySecretRef:
+      name: {{ .Values.acme.name }}-account
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: {{ .Values.acme.ingressClassName }}
+{{- end }}

@@ -26,3 +26,4 @@ export class Booklist {
 
 export const BooklistSchema = SchemaFactory.createForClass(Booklist);
 BooklistSchema.index({ ownerId: 1, updatedAt: -1 });
+BooklistSchema.index({ visibility: 1, updatedAt: -1 });

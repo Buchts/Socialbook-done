@@ -31,37 +31,8 @@ export class AppService {
     private readonly commentsService: CommentsService,
   ) {}
 
-  private readonly coverMinBytes = this.readNumberEnv(process.env.COVER_MIN_BYTES, 2048);
-  private readonly coverMinDimension = this.readNumberEnv(process.env.COVER_MIN_DIMENSION, 2);
   private readonly buildTag =
     process.env.BACKEND_IMAGE_TAG ?? process.env.BUILD_TAG ?? 'unknown';
-
-  private shelf: Shelf = {
-    want_to_read: [
-      'The Heaven & Earth Grocery Store',
-      'Tomorrow, and Tomorrow, and Tomorrow',
-      'Happy Place',
-    ],
-    currently_reading: ['Afterworld', 'The Poppy War', 'Gideon the Ninth'],
-    finished: [
-      'Fourth Wing',
-      'Legends & Lattes',
-      'Station Eleven',
-      'The Anthropocene Reviewed',
-    ],
-    history: [
-      { label: 'This Month', finished: 6 },
-      { label: 'This Year', finished: 18 },
-    ],
-  };
-
-  private preferenceWeights: Record<string, number> = {
-    Novel: 4.8,
-    'Sci-Fi': 4.6,
-    Mystery: 4.4,
-    Fantasy: 3.2,
-    'Non-Fiction': 3.6,
-  };
 
   private catalog: { title: string; genre: string; avg: number }[] = [
     { title: 'Tomorrow, and Tomorrow, and Tomorrow', genre: 'Novel', avg: 4.8 },
@@ -72,18 +43,68 @@ export class AppService {
     { title: 'The Anthropocene Reviewed', genre: 'Non-Fiction', avg: 4.6 },
   ];
 
-  async getFeed() {
-    const reviews = await this.reviewsService.findAll();
-    const reviewFeed = reviews.map((review) => this.toFeedItem(review));
-    return { feed: reviewFeed, lastRefreshed: new Date().toISOString() };
+  async getFeed(cursor?: string, limit = 30) {
+    const reviews = await this.reviewsService.findFeedPage(cursor, limit);
+    return {
+      feed: reviews.slice(0, limit).map((review) => this.toFeedItem(review)),
+      nextCursor: reviews.length > limit ? reviews[limit - 1]._id?.toString() : undefined,
+      lastRefreshed: new Date().toISOString(),
+    };
   }
 
-  getShelf() {
-    return { shelf: this.shelf };
+  async getShelf(user: string) {
+    const activity = await this.reviewsService.findReadingActivity(user);
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const yearStart = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
+    const shelf: Shelf = {
+      want_to_read: [],
+      currently_reading: [],
+      finished: [],
+      history: [
+        { label: 'This Month', finished: 0 },
+        { label: 'This Year', finished: 0 },
+      ],
+    };
+    const seen = new Set<string>();
+    for (const { book, status, created_at } of activity) {
+      if (seen.has(book)) continue;
+      if (status !== 'finished' && status !== 'currently_reading' && status !== 'want_to_read') {
+        continue;
+      }
+      seen.add(book);
+      shelf[status].push(book);
+      if (status === 'finished' && created_at) {
+        if (created_at >= monthStart) shelf.history[0].finished++;
+        if (created_at >= yearStart) shelf.history[1].finished++;
+      }
+    }
+    return { shelf };
   }
 
-  getRecommendations() {
-    return { recommendations: this.personalizedRecommendations() };
+  async getRecommendations(user: string) {
+    const activity = await this.reviewsService.findReadingActivity(user);
+    const ratings = new Map<string, { total: number; count: number }>();
+    const ratedBooks = new Set<string>();
+    for (const { book, genre, rating } of activity) {
+      if (ratedBooks.has(book)) continue;
+      ratedBooks.add(book);
+      const aggregate = ratings.get(genre) ?? { total: 0, count: 0 };
+      aggregate.total += rating;
+      aggregate.count++;
+      ratings.set(genre, aggregate);
+    }
+    const recommendations = this.catalog
+      .filter(({ title }) => !ratedBooks.has(title))
+      .map((book) => {
+        const aggregate = ratings.get(book.genre);
+        const score = aggregate ? 0.65 * (aggregate.total / aggregate.count) + 0.35 * book.avg : book.avg;
+        const reason = aggregate ? `Based on your ${book.genre} ratings` : 'Popular in the catalog';
+        return { ...book, score: Number(score.toFixed(2)), reason };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5);
+    return { recommendations };
   }
 
   async getReviews() {
@@ -135,18 +156,9 @@ export class AppService {
     if (!review) {
       return null;
     }
-    const comment = await this.commentsService.create({ reviewId, user, message });
-    try {
-      await this.queueService.publishReviewCommented({
-        reviewId,
-        commentId: (comment as any)._id?.toString?.(),
-        user,
-        message,
-        targetUser: (review as any).user,
-      });
-    } catch (err) {
-      console.warn('RabbitMQ comment publish failed:', err);
-    }
+    await this.commentsService.create({
+      reviewId, user, message, notificationTarget: review.user !== user ? review.user : undefined,
+    });
     return this.toResponse(review as Review);
   }
 
@@ -157,37 +169,20 @@ export class AppService {
     message: string,
   ) {
     const parent = await this.commentsService.findById(parentCommentId);
-    if (!parent) {
+    if (!parent || parent.reviewId !== reviewId) {
       return null;
     }
-    const created = await this.commentsService.create({
+    return this.commentsService.create({
       reviewId,
       user,
       message,
       parentCommentId,
+      notificationTarget: parent.user !== user ? parent.user : undefined,
     });
-    try {
-      await this.queueService.publishReviewCommented({
-        reviewId,
-        commentId: (created as any)._id?.toString?.(),
-        parentCommentId,
-        user,
-        message,
-        targetUser: parent.user,
-      });
-    } catch (err) {
-      console.warn('RabbitMQ comment publish failed:', err);
-    }
-    return created;
   }
 
   async addReview(payload: ReviewPayload) {
     const created = await this.reviewsService.create(payload);
-
-    if (payload.status === 'finished') {
-      this.shelf.finished.push(payload.book as string);
-      this.shelf.history.unshift({ label: 'Recent', finished: 1 });
-    }
 
     try {
       await this.queueService.publishReviewCreated(this.toFeedItem(created));
@@ -207,28 +202,6 @@ export class AppService {
 
   health() {
     return { status: 'ok', time: new Date().toISOString(), build: this.buildTag };
-  }
-
-  private personalizedRecommendations(limit = 5) {
-    const scored = this.catalog.map((book) => {
-      const base = this.preferenceWeights[book.genre] ?? 3.5;
-      const score = 0.65 * base + 0.35 * book.avg;
-
-      return {
-        ...book,
-        score: Number(score.toFixed(2)),
-        reason: this.reasonFor(book.genre),
-      };
-    });
-
-    return scored.sort((a, b) => b.score - a.score).slice(0, limit);
-  }
-
-  private reasonFor(genre: string) {
-    if (genre === 'Fantasy') {
-      return 'Dialed down because you rate Fantasy lower';
-    }
-    return `Because you rate ${genre} highly`;
   }
 
   private toFeedItem(review: Review): FeedItem {
@@ -293,9 +266,5 @@ export class AppService {
     return new Date().toISOString();
   }
 
-  private readNumberEnv(value: string | undefined, fallback: number) {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-  }
 
 }
