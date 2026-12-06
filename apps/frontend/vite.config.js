@@ -24,6 +24,7 @@ export default defineConfig({
       '/api/friends': 'http://127.0.0.1:5002',
       '/api/social': 'http://127.0.0.1:5002',
       '/api/booklists': 'http://127.0.0.1:5003',
+      '^/api/me/booklists(?:[?]|$)': 'http://127.0.0.1:5003',
       '/api/notifications': 'http://127.0.0.1:5004',
     },
   },

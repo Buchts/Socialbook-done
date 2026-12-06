@@ -114,6 +114,13 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
+    location = /api/me/booklists {
+        proxy_pass http://${BOOKLISTS_UPSTREAM}/api/me/booklists;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
     location /api/docs/reviews {
         proxy_pass http://${REVIEWS_UPSTREAM}/api/docs/reviews;
         proxy_set_header Host $host;

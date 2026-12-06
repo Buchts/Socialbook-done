@@ -10,6 +10,7 @@ const apiUrl = (path) => {
 
 const DASHBOARD_PATH = '/dashboard';
 const BOOKLISTS_PATH = '/booklists';
+const EMPTY_BOOKLIST_FORM = { name: '', description: '', visibility: 'private' };
 const keyFor = (item) =>
   item.id || item._id || `${item.user ?? 'anon'}-${item.book ?? 'untitled'}-${item.created_at ?? ''}`;
 const MIN_COVER_BYTES = 2048;
@@ -57,14 +58,27 @@ const fetchWithToken = async (path, token, options = {}) => {
   });
 };
 
-const authFetch = async (path, token, options = {}) => {
-  if (!token) throw new Error('Missing access token');
-  const response = await fetchWithToken(path, token, options);
+const readApiResponse = async (response) => {
   if (!response.ok) {
     const message = await response.text();
-    throw new Error(message || `Request failed: ${response.status}`);
+    throw Object.assign(new Error(message || `Request failed: ${response.status}`), {
+      status: response.status,
+    });
   }
+  if (response.status === 204) return;
   return response.json();
+};
+
+const authFetch = async (path, token, options = {}) => {
+  if (!token) throw Object.assign(new Error('Missing access token'), { status: 401 });
+  return readApiResponse(await fetchWithToken(path, token, options));
+};
+
+const booklistError = (error, fallback) => {
+  if (error.status === 401) return 'Sign in again to manage your booklists.';
+  if (error.status === 403) return 'Your account does not have permission for this action.';
+  if (error.status === 404) return 'This booklist is unavailable.';
+  return fallback;
 };
 
 const getPathname = (value) => {
@@ -140,18 +154,18 @@ const App = () => {
   const [path, setPath] = useState(window.location.pathname);
   const [profileState, setProfileState] = useState({ loading: false, error: '', data: null });
   const [booklists, setBooklists] = useState([]);
+  const [booklistCollectionError, setBooklistCollectionError] = useState('');
+  const [booklistsRevision, setBooklistsRevision] = useState(0);
+  const [profileBooklists, setProfileBooklists] = useState({ username: '', lists: [], error: '' });
   const [activeBooklistId, setActiveBooklistId] = useState('');
-  const [booklistItems, setBooklistItems] = useState([]);
-  const [booklistItemsState, setBooklistItemsState] = useState({ loading: false, error: '' });
+  const [publicBooklistId, setPublicBooklistId] = useState('');
+  const [booklistItemsState, setBooklistItemsState] = useState(null);
   const [booklistActionState, setBooklistActionState] = useState({ loading: false, error: '' });
+  const [booklistCreateState, setBooklistCreateState] = useState({ loading: false, error: '' });
   const [booklistDeleteState, setBooklistDeleteState] = useState({ loading: false, error: '' });
   const [showBooklistForm, setShowBooklistForm] = useState(false);
   const [booklistPicker, setBooklistPicker] = useState({ openFor: '', selectedId: '' });
-  const [booklistForm, setBooklistForm] = useState({
-    name: '',
-    description: '',
-    visibility: 'public',
-  });
+  const [booklistForm, setBooklistForm] = useState(EMPTY_BOOKLIST_FORM);
   const [profileImageForm, setProfileImageForm] = useState('');
   const [profileImageState, setProfileImageState] = useState({ loading: false, error: '', success: false });
   const [searchResults, setSearchResults] = useState({ booklists: [], users: [] });
@@ -280,6 +294,10 @@ const App = () => {
   const isFriendsView = path === '/friends';
   const isNotificationsView = path === '/notifications';
   const isBooklistsView = path === BOOKLISTS_PATH;
+  const activeBooklist = booklists.find((list) => list.id === activeBooklistId) || booklists[0];
+  const publicLists = profileBooklists.username === profileUsername ? profileBooklists.lists : [];
+  const activePublicBooklist = publicLists.find((list) => list.id === publicBooklistId);
+  const selectedItemsId = isBooklistsView ? activeBooklist?.id : activePublicBooklist?.id;
 
   useEffect(() => {
     if (!hasKeycloakConfig()) {
@@ -297,8 +315,10 @@ const App = () => {
       setProfile(null);
       setFeed([]);
       setBooklists([]);
-      setBooklistItems([]);
+      setBooklistCollectionError('');
+      setBooklistItemsState(null);
       setActiveBooklistId('');
+      setBooklistPicker({ openFor: '', selectedId: '' });
       setFriendsState({ loading: false, error: '', friends: [] });
       setFriendBooklists({});
       setNotificationsState({ loading: false, error: '', items: [] });
@@ -347,41 +367,96 @@ const App = () => {
   useEffect(() => {
     if (!authState.authenticated || !profileUsername) return;
     fetchProfile(profileUsername);
-    fetchBooklists(profileUsername);
   }, [profileUsername, authState.authenticated]);
 
   useEffect(() => {
-    if (!profile?.username && !profile?.preferred_username) return;
-    fetchBooklists(profile?.username || profile?.preferred_username);
-  }, [profile?.username, profile?.preferred_username, authState.authenticated]);
+    if (!profileUsername) return;
+    const request = new AbortController();
+    const { signal } = request;
+    setPublicBooklistId('');
+    setProfileBooklists({ username: '', lists: [], error: '' });
+    const load = async () => {
+      try {
+        const path = `/booklists/${encodeURIComponent(profileUsername)}`;
+        const data = await readApiResponse(await fetch(apiUrl(path), { signal }));
+        if (signal.aborted) return;
+        const lists = Array.isArray(data?.booklists) ? data.booklists : [];
+        setProfileBooklists({ username: profileUsername, lists, error: '' });
+      } catch (error) {
+        if (signal.aborted) return;
+        setProfileBooklists({
+          username: profileUsername,
+          lists: [],
+          error: booklistError(error, 'Unable to load public booklists.'),
+        });
+      }
+    };
+    load();
+    return () => request.abort();
+  }, [profileUsername]);
 
   useEffect(() => {
-    if (!booklists.length) {
-      setActiveBooklistId('');
-      setBooklistItems([]);
-      return;
-    }
-    if (!activeBooklistId || !booklists.some((list) => list._id === activeBooklistId)) {
-      setActiveBooklistId(booklists[0]._id);
-    }
-  }, [booklists, activeBooklistId]);
+    if (!authState.authenticated) return;
+    const request = new AbortController();
+    const { signal } = request;
+    const load = async () => {
+      try {
+        const data = await authFetch('/me/booklists', getActiveToken(), { signal });
+        if (signal.aborted) return;
+        setBooklists(Array.isArray(data?.booklists) ? data.booklists : []);
+        setBooklistCollectionError('');
+      } catch (error) {
+        if (signal.aborted) return;
+        setBooklists([]);
+        setBooklistCollectionError(booklistError(error, 'Unable to load your booklists.'));
+      }
+    };
+    load();
+    return () => request.abort();
+  }, [authState.authenticated, booklistsRevision]);
 
   useEffect(() => {
-    if (!activeBooklistId) return;
-    setBooklistActionState({ loading: false, error: '' });
-    fetchBooklistItems(activeBooklistId);
-  }, [activeBooklistId]);
+    if (!selectedItemsId || (isBooklistsView && !authState.authenticated)) return;
+    const request = new AbortController();
+    const { signal } = request;
+    setBooklistItemsState(null);
+    const load = async () => {
+      const path = `/booklists/${encodeURIComponent(selectedItemsId)}/items`;
+      try {
+        const data = isBooklistsView
+          ? await authFetch(path, getActiveToken(), { signal })
+          : await readApiResponse(await fetch(apiUrl(path), { signal }));
+        if (signal.aborted) return;
+        setBooklistItemsState({
+          id: selectedItemsId,
+          ownerView: isBooklistsView,
+          items: Array.isArray(data?.items) ? data.items : [],
+          error: '',
+        });
+      } catch (error) {
+        if (signal.aborted) return;
+        setBooklistItemsState({
+          id: selectedItemsId,
+          ownerView: isBooklistsView,
+          items: [],
+          error: booklistError(error, 'Unable to load booklist items.'),
+        });
+      }
+    };
+    load();
+    return () => request.abort();
+  }, [selectedItemsId, isBooklistsView, authState.authenticated, booklistsRevision]);
 
   useEffect(() => {
     if (!booklistPicker.openFor) return;
-    if (booklistPicker.selectedId && booklists.some((list) => list._id === booklistPicker.selectedId)) {
+    if (booklists.some((list) => list.id === booklistPicker.selectedId)) {
       return;
     }
     setBooklistPicker((prev) => ({
       ...prev,
-      selectedId: activeBooklistId || booklists[0]?._id || '',
+      selectedId: activeBooklist?.id || '',
     }));
-  }, [booklistPicker.openFor, booklistPicker.selectedId, booklists, activeBooklistId]);
+  }, [booklistPicker.openFor, booklistPicker.selectedId, booklists, activeBooklist?.id]);
 
   useEffect(() => {
     if (!bookTitle) {
@@ -582,7 +657,7 @@ const App = () => {
   const openBooklistPicker = (targetBook) => {
     setBooklistPicker({
       openFor: targetBook,
-      selectedId: activeBooklistId || booklists[0]?._id || '',
+      selectedId: activeBooklist?.id || '',
     });
     setBooklistActionState({ loading: false, error: '' });
   };
@@ -600,28 +675,21 @@ const App = () => {
   const handleCreateBooklist = async (event) => {
     event.preventDefault();
     const token = getActiveToken();
-    if (!token) {
-      setAuthError('Sign in to create a booklist.');
-      return;
-    }
+    setBooklistCreateState({ loading: true, error: '' });
     try {
       await authFetch('/booklists', token, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(booklistForm),
       });
-      setBooklistForm({ name: '', description: '', visibility: 'public' });
-      const owner =
-        profile?.username ||
-        profile?.preferred_username ||
-        profileState.data?.username ||
-        profileState.data?.preferred_username;
-      if (owner) {
-        fetchBooklists(owner);
-      }
+      setBooklistsRevision((revision) => revision + 1);
+      setBooklistCreateState({ loading: false, error: '' });
       setShowBooklistForm(false);
     } catch (err) {
-      setAuthError(err.message || 'Failed to create booklist.');
+      setBooklistCreateState({
+        loading: false,
+        error: booklistError(err, 'Unable to create the booklist. Check the name and visibility.'),
+      });
     }
   };
 
@@ -893,44 +961,10 @@ const App = () => {
     }
   };
 
-  const fetchBooklists = async (username) => {
-    try {
-      const response = await fetch(apiUrl(`/booklists/${username}`));
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || `Booklists request failed: ${response.status}`);
-      }
-      const data = await response.json();
-      setBooklists(Array.isArray(data?.booklists) ? data.booklists : []);
-    } catch (err) {
-      setBooklists([]);
-    }
-  };
-
-  const fetchBooklistItems = async (booklistId) => {
-    setBooklistItemsState({ loading: true, error: '' });
-    try {
-      const response = await fetch(apiUrl(`/booklists/${booklistId}/items`));
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || `Booklist items request failed: ${response.status}`);
-      }
-      const data = await response.json();
-      setBooklistItems(Array.isArray(data?.items) ? data.items : []);
-      setBooklistItemsState({ loading: false, error: '' });
-    } catch (err) {
-      setBooklistItems([]);
-      setBooklistItemsState({
-        loading: false,
-        error: err.message || 'Unable to load booklist items.',
-      });
-    }
-  };
-
   const handleAddToBooklist = async (selectedBookTitle, booklistIdOverride) => {
-    const targetBooklistId = booklistIdOverride || activeBooklistId;
-    if (!targetBooklistId) {
-      setBooklistActionState({ loading: false, error: 'Create a list first.' });
+    const targetBooklistId = booklistIdOverride || activeBooklist?.id;
+    if (!booklists.some((list) => list.id === targetBooklistId)) {
+      setBooklistActionState({ loading: false, error: 'Choose one of your booklists.' });
       return;
     }
     const token = getActiveToken();
@@ -940,33 +974,23 @@ const App = () => {
     }
     setBooklistActionState({ loading: true, error: '' });
     try {
-      await authFetch(`/booklists/${targetBooklistId}/items`, token, {
+      await authFetch(`/booklists/${encodeURIComponent(targetBooklistId)}/items`, token, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ bookId: selectedBookTitle }),
       });
-      if (targetBooklistId === activeBooklistId) {
-        fetchBooklistItems(activeBooklistId);
-      }
-      const owner =
-        profile?.username ||
-        profile?.preferred_username ||
-        profileState.data?.username ||
-        profileState.data?.preferred_username;
-      if (owner) {
-        fetchBooklists(owner);
-      }
-      setBooklistActionState({ loading: false, error: '' });
+      setBooklistsRevision((revision) => revision + 1);
       closeBooklistPicker();
     } catch (err) {
       setBooklistActionState({
         loading: false,
-        error: err.message || 'Unable to add book to list.',
+        error: booklistError(err, 'Unable to add the book to this list.'),
       });
     }
   };
 
   const handleDeleteBooklist = async (booklistId) => {
+    if (!booklists.some((list) => list.id === booklistId)) return;
     const token = getActiveToken();
     if (!token) {
       setBooklistDeleteState({ loading: false, error: 'Sign in to delete booklists.' });
@@ -977,26 +1001,38 @@ const App = () => {
     }
     setBooklistDeleteState({ loading: true, error: '' });
     try {
-      await authFetch(`/booklists/${booklistId}`, token, { method: 'DELETE' });
-      setBooklists((prev) => prev.filter((list) => list._id !== booklistId));
-      if (activeBooklistId === booklistId) {
-        setActiveBooklistId('');
-        setBooklistItems([]);
-      }
+      await authFetch(`/booklists/${encodeURIComponent(booklistId)}`, token, { method: 'DELETE' });
+      setBooklists((prev) => prev.filter((list) => list.id !== booklistId));
+      setBooklistsRevision((revision) => revision + 1);
       setBooklistDeleteState({ loading: false, error: '' });
     } catch (err) {
       setBooklistDeleteState({
         loading: false,
-        error: err.message || 'Unable to delete booklist.',
+        error: booklistError(err, 'Unable to delete this booklist.'),
       });
     }
   };
 
-  const formatAddedAt = (value) => {
-    if (!value) return 'Unknown';
-    const parsed = new Date(value);
-    if (Number.isNaN(parsed.getTime())) return 'Unknown';
-    return parsed.toLocaleDateString();
+  const renderBooklistItems = (list, ownerView) => {
+    if (!list) return <p className="empty-state">Select a list to view its books.</p>;
+    if (booklistItemsState?.id !== list.id || booklistItemsState?.ownerView !== ownerView) {
+      return <p className="empty-state">Loading booklist items…</p>;
+    }
+    const { items, error } = booklistItemsState;
+    if (error) return <p className="empty-state" role="alert">{error}</p>;
+    if (!items.length) return <p className="empty-state">No items yet.</p>;
+    return (
+      <ul className="queue-list">
+        {items.map((item, index) => (
+          <li key={item.id ?? `${item.bookId}-${item.position}-${index}`}>
+            <div>
+              <p className="title">{item.bookId}</p>
+              {ownerView && item.notes && <p className="meta">{item.notes}</p>}
+            </div>
+          </li>
+        ))}
+      </ul>
+    );
   };
 
   const handleImageError = (badKey) => {
@@ -1007,6 +1043,9 @@ const App = () => {
 
   const renderBooklistPicker = (selectedBookTitle) => {
     const isOpen = booklistPicker.openFor === selectedBookTitle;
+    if (booklistCollectionError) {
+      return <p className="empty-state">{booklistCollectionError}</p>;
+    }
     if (!booklists.length) {
       return (
         <div className="booklist-picker-card">
@@ -1044,7 +1083,7 @@ const App = () => {
               <span className="meta">Choose booklist</span>
               <select value={booklistPicker.selectedId} onChange={handleBooklistTargetChange}>
                 {booklists.map((list) => (
-                  <option key={list._id} value={list._id}>
+                  <option key={list.id} value={list.id}>
                     {list.name}
                   </option>
                 ))}
@@ -1085,7 +1124,6 @@ const App = () => {
     authState.authenticated &&
     profileUsername &&
     profileUsername === (profile?.username || profile?.preferred_username);
-  const activeBooklist = booklists.find((list) => list._id === activeBooklistId);
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredFeed = normalizedQuery
     ? feed.filter((item) => {
@@ -1526,7 +1564,7 @@ const App = () => {
                             ) : (
                               <ul className="queue-list">
                                 {friendBooklists[friend.friendId].map((list) => (
-                                  <li key={list._id}>
+                                  <li key={list.id}>
                                     <div>
                                       <p className="title">{list.name}</p>
                                       <p className="meta">{list.description || 'No description'}</p>
@@ -1764,10 +1802,35 @@ const App = () => {
                       {profileState.data?.firstName} {profileState.data?.lastName}
                     </p>
                     <div className="pill-row">
-                      <span className="pill">{booklists.length} public lists</span>
+                      <span className="pill">{publicLists.length} public lists</span>
                       <span className="pill">Followers: 0</span>
                       <span className="pill">Following: 0</span>
                     </div>
+                    {profileBooklists.username === profileUsername && profileBooklists.error && (
+                      <p className="empty-state" role="alert">{profileBooklists.error}</p>
+                    )}
+                    {publicLists.length > 0 && (
+                      <ul className="queue-list">
+                        {publicLists.map((list) => (
+                          <li key={list.id}>
+                            <div>
+                              <p className="title">{list.name}</p>
+                              <button
+                                className="ghost small"
+                                type="button"
+                                aria-expanded={publicBooklistId === list.id}
+                                onClick={() => setPublicBooklistId(
+                                  publicBooklistId === list.id ? '' : list.id,
+                                )}
+                              >
+                                {publicBooklistId === list.id ? 'Hide books' : 'View books'}
+                              </button>
+                              {activePublicBooklist?.id === list.id && renderBooklistItems(list, false)}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                     {isOwnProfile && (
                       <div className="profile-image-form">
                         <label className="field">
@@ -1807,7 +1870,16 @@ const App = () => {
                       file it where it belongs.
                     </p>
                     <div className="actions">
-                      <button className="cta" type="button" onClick={() => setShowBooklistForm(true)}>
+                      <button
+                        className="cta"
+                        type="button"
+                        disabled={Boolean(booklistCollectionError)}
+                        onClick={() => {
+                          setBooklistForm(EMPTY_BOOKLIST_FORM);
+                          setBooklistCreateState({ loading: false, error: '' });
+                          setShowBooklistForm(true);
+                        }}
+                      >
                         Create a booklist
                       </button>
                       <button className="ghost" type="button" onClick={() => navigate(DASHBOARD_PATH)}>
@@ -1865,13 +1937,19 @@ const App = () => {
                           value={booklistForm.visibility}
                           onChange={handleBooklistChange}
                         >
-                          <option value="public">Public</option>
                           <option value="private">Private</option>
+                          <option value="public">Public</option>
                           <option value="unlisted">Unlisted</option>
                         </select>
                       </label>
-                      <button className="primary" type="submit">
-                        Create booklist
+                      {booklistForm.visibility === 'unlisted' && (
+                        <p className="meta">Only you can open this list until sharing links are available.</p>
+                      )}
+                      {booklistCreateState.error && (
+                        <p className="empty-state" role="alert">{booklistCreateState.error}</p>
+                      )}
+                      <button className="primary" type="submit" disabled={booklistCreateState.loading}>
+                        {booklistCreateState.loading ? 'Creating…' : 'Create booklist'}
                       </button>
                     </form>
                   </section>
@@ -1882,36 +1960,34 @@ const App = () => {
                     <header className="panel-header">
                       <div>
                         <p className="label">Collections</p>
-                        <h3>All booklists</h3>
+                        <h3>Your booklists</h3>
                       </div>
                     </header>
-                    {booklists.length === 0 ? (
+                    <p className="meta">Older lists with unverified ownership are temporarily unavailable.</p>
+                    {booklistCollectionError ? (
+                      <p className="empty-state" role="alert">{booklistCollectionError}</p>
+                    ) : booklists.length === 0 ? (
                       <p className="empty-state">No booklists yet.</p>
                     ) : (
                       <ul className="library-list">
                         {booklists.map((list) => (
-                          <li key={list._id} className="library-row">
+                          <li key={list.id} className="library-row">
                             <button
-                              className={`library-link${activeBooklistId === list._id ? ' active' : ''}`}
+                              className={`library-link${activeBooklist?.id === list.id ? ' active' : ''}`}
                               type="button"
-                              onClick={() => setActiveBooklistId(list._id)}
+                              onClick={() => setActiveBooklistId(list.id)}
                             >
                               <span>{list.name}</span>
                               <span className="meta">{list.totalItems ?? 0}</span>
                             </button>
-                            {list.ownerId === (profile?.username || profileState.data?.username) && (
-                              <button
-                                className="ghost small danger"
-                                type="button"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  handleDeleteBooklist(list._id);
-                                }}
-                                disabled={booklistDeleteState.loading}
-                              >
-                                Delete
-                              </button>
-                            )}
+                            <button
+                              className="ghost small danger"
+                              type="button"
+                              onClick={() => handleDeleteBooklist(list.id)}
+                              disabled={booklistDeleteState.loading}
+                            >
+                              Delete
+                            </button>
                           </li>
                         ))}
                       </ul>
@@ -1934,27 +2010,10 @@ const App = () => {
                     {activeBooklist?.description && (
                       <p className="meta">{activeBooklist.description}</p>
                     )}
-                    {booklistItemsState.loading ? (
-                      <p className="empty-state">Loading booklist items…</p>
-                    ) : booklistItemsState.error ? (
-                      <p className="empty-state">{booklistItemsState.error}</p>
-                    ) : !activeBooklist ? (
-                      <p className="empty-state">Select a list to view its books.</p>
-                    ) : booklistItems.length === 0 ? (
-                      <p className="empty-state">No items yet. Use the `+` button on a book to add one.</p>
-                    ) : (
-                      <ul className="queue-list">
-                        {booklistItems.map((item) => (
-                          <li key={item._id}>
-                            <div>
-                              <p className="title">{item.bookId}</p>
-                              <p className="meta">{item.notes || 'No notes yet'}</p>
-                            </div>
-                            <span className="meta">{formatAddedAt(item.addedAt)}</span>
-                          </li>
-                        ))}
-                      </ul>
+                    {activeBooklist?.visibility === 'unlisted' && (
+                      <p className="meta">Only you can open this list until sharing links are available.</p>
                     )}
+                    {renderBooklistItems(activeBooklist, true)}
                     {booklistActionState.error && (
                       <p className="empty-state">{booklistActionState.error}</p>
                     )}
@@ -2029,18 +2088,20 @@ const App = () => {
                           ) : (
                             <ul className="queue-list">
                               {filteredBooklists.map((list) => (
-                                <li key={list._id}>
+                                <li key={list.id}>
                                   <div>
                                     <p className="title">{list.name}</p>
                                     <p className="meta">{list.description || 'No description'}</p>
                                   </div>
-                                  <button
-                                    className="ghost small"
-                                    type="button"
-                                    onClick={() => navigate(`/profile/${list.ownerId}`)}
-                                  >
-                                    {list.ownerId}
-                                  </button>
+                                  {list.ownerUsername && (
+                                    <button
+                                      className="ghost small"
+                                      type="button"
+                                      onClick={() => navigate(`/profile/${encodeURIComponent(list.ownerUsername)}`)}
+                                    >
+                                      {list.ownerUsername}
+                                    </button>
+                                  )}
                                 </li>
                               ))}
                             </ul>

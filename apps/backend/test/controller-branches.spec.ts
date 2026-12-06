@@ -193,8 +193,9 @@ describe('SocialController business branches', () => {
 describe('BooklistsController business branches', () => {
   const service = { create: jest.fn(), addItem: jest.fn(), deleteList: jest.fn(), searchPublicLists: jest.fn() };
   const controller = new BooklistsController(service as never);
+  const subjectOwner = { user: { sub: 'reader-subject' } };
   it('rejects creation without identity', async () => {
-    await expectStatus(controller.createBooklist({ name: 'Books' }, noIdentity), 403, 'Missing owner');
+    await expectStatus(controller.createBooklist({ name: 'Books' }, usernameOnly), 403, 'Missing owner');
     expect(service.create).not.toHaveBeenCalled();
   });
   it('rejects item addition without identity', async () => {
@@ -203,8 +204,8 @@ describe('BooklistsController business branches', () => {
   });
   it('returns 404 when item addition finds no list', async () => {
     service.addItem.mockResolvedValueOnce(null);
-    await expectStatus(controller.addBooklistItem('l1', { bookId: 'b1' }, usernameOnly), 404, 'Booklist not found');
-    expect(service.addItem).toHaveBeenCalledWith('l1', 'alice', { bookId: 'b1' });
+    await expectStatus(controller.addBooklistItem('l1', { bookId: 'b1' }, subjectOwner), 404, 'Booklist not found');
+    expect(service.addItem).toHaveBeenCalledWith('l1', 'reader-subject', { bookId: 'b1' });
   });
   it('rejects deletion without identity', async () => {
     await expectStatus(controller.deleteBooklist('l1', noIdentity), 403, 'Missing owner');
@@ -212,13 +213,13 @@ describe('BooklistsController business branches', () => {
   });
   it('returns 404 for a deletion refused by the service', async () => {
     service.deleteList.mockResolvedValueOnce(false);
-    await expectStatus(controller.deleteBooklist('l1', usernameOnly), 404, 'Booklist not found');
-    expect(service.deleteList).toHaveBeenCalledWith('l1', 'alice');
+    await expectStatus(controller.deleteBooklist('l1', subjectOwner), 404, 'Booklist not found');
+    expect(service.deleteList).toHaveBeenCalledWith('l1', 'reader-subject');
   });
   it('returns success for an owner-scoped deletion', async () => {
     service.deleteList.mockResolvedValueOnce(true);
-    await expect(controller.deleteBooklist('l1', alice)).resolves.toEqual({ ok: true });
-    expect(service.deleteList).toHaveBeenCalledWith('l1', 'alice');
+    await expect(controller.deleteBooklist('l1', subjectOwner)).resolves.toBeUndefined();
+    expect(service.deleteList).toHaveBeenCalledWith('l1', 'reader-subject');
   });
   it('returns no results for a missing search query', async () => {
     await expect(controller.searchBooklists()).resolves.toEqual({ booklists: [] });

@@ -223,94 +223,266 @@ describe('ReviewsService persistence', () => {
 describe('BooklistsService', () => {
   let lists: ReturnType<typeof model>;
   let items: ReturnType<typeof model>;
-  let friends: { listFollowers: jest.Mock };
-  let queue: { publishBooklistUpdated: jest.Mock };
   let service: BooklistsService;
-  const publicList = { _id: 'l1', ownerId: 'alice', name: 'Books', visibility: 'public' };
+  const listId = '507f1f77bcf86cd799439011';
+  const alice = 'alice-subject';
+  const bob = 'bob-subject';
+  const owned = { $eq: alice, $not: { $type: 'array' } };
+  const publicList = {
+    _id: listId,
+    ownerId: 'legacy-alice',
+    ownerSubject: alice,
+    ownerUsername: 'alice',
+    name: 'Books',
+    visibility: 'public',
+    publicationConfirmed: true,
+    totalItems: 1,
+    internalField: 'private metadata',
+  };
+  const legacyList = { _id: listId, ownerId: 'alice', name: 'Books', visibility: 'public' };
+  const summary = {
+    id: listId,
+    name: 'Books',
+    description: '',
+    ownerUsername: 'alice',
+    visibility: 'public',
+    totalItems: 1,
+  };
+  const item = {
+    _id: 'item1',
+    booklistId: listId,
+    bookId: 'book1',
+    addedBySubject: alice,
+    position: 0,
+    notes: 'Owner only',
+  };
+
   beforeEach(() => {
-    lists = model(); items = model();
-    friends = { listFollowers: jest.fn().mockResolvedValue([]) };
-    queue = { publishBooklistUpdated: jest.fn().mockResolvedValue(undefined) };
-    service = new BooklistsService(lists as never, items as never, friends as never, queue as never);
+    lists = model();
+    items = model();
+    lists.findOne.mockReturnValue(query(null));
+    lists.findOneAndUpdate.mockReturnValue(query(null));
+    service = new BooklistsService(lists as never, items as never);
   });
-  it('creates a private list without broadcasting it', async () => {
-    const row = { ...publicList, visibility: 'private' };
-    lists.create.mockResolvedValue(row);
-    expect(await service.create('alice', { name: 'Books', visibility: 'private' })).toEqual(row);
-    expect(lists.create).toHaveBeenCalledWith(expect.objectContaining({ ownerId: 'alice', visibility: 'private', totalItems: 0 }));
-    expect(friends.listFollowers).not.toHaveBeenCalled();
-    expect(queue.publishBooklistUpdated).not.toHaveBeenCalled();
-  });
-  it('publishes a public creation only to eligible followers', async () => {
-    lists.create.mockResolvedValue(publicList);
-    friends.listFollowers.mockResolvedValue(['bob', 'alice', '']);
-    await service.create('alice', { name: 'Books', visibility: 'public' });
-    expect(queue.publishBooklistUpdated).toHaveBeenCalledTimes(1);
-    expect(queue.publishBooklistUpdated).toHaveBeenCalledWith({
-      ownerId: 'alice', targetUser: 'bob', booklistId: 'l1', booklistName: 'Books', action: 'created', message: 'created a new booklist: Books',
+
+  it.each([
+    [undefined, 'private', false],
+    ['private', 'private', false],
+    ['public', 'public', true],
+    ['unlisted', 'unlisted', false],
+  ] as const)('creates a subject-owned list with requested visibility %s', async (visibility, expected, confirmed) => {
+    lists.create.mockImplementation(async (values) => ({ _id: listId, ...values }));
+    const payload = {
+      name: 'Books',
+      visibility,
+      publicationConfirmed: true,
+      ownerSubject: bob,
+    };
+    expect(await service.create(alice, payload)).toEqual({
+      id: listId, name: 'Books', description: '', visibility: expected, totalItems: 0,
+    });
+    expect(lists.create).toHaveBeenCalledWith({
+      ownerSubject: alice,
+      ownerUsername: undefined,
+      name: 'Books',
+      description: undefined,
+      coverUrl: undefined,
+      visibility: expected,
+      publicationConfirmed: confirmed,
+      totalItems: 0,
     });
   });
-  it('does not publish if there are no followers', async () => {
-    lists.create.mockResolvedValue(publicList);
-    await service.create('alice', { name: 'Books', visibility: 'public' });
-    expect(queue.publishBooklistUpdated).not.toHaveBeenCalled();
+
+  it('finds only subject-owned lists across visibilities without an old username match', async () => {
+    lists.find.mockReturnValue(query([
+      publicList,
+      { ...publicList, visibility: 'private', publicationConfirmed: false },
+      { ...publicList, visibility: 'unlisted', publicationConfirmed: false },
+    ]));
+    expect(await service.findByOwner(alice)).toEqual([
+      summary, { ...summary, visibility: 'private' }, { ...summary, visibility: 'unlisted' },
+    ]);
+    expect(lists.find).toHaveBeenCalledWith({ ownerSubject: owned, mutationLock: { $exists: false } });
   });
-  it('queries public lists of the specified owner only', async () => {
-    const q = query([publicList]); lists.find.mockReturnValue(q);
-    expect(await service.findPublicByOwner('alice')).toEqual([publicList]);
-    expect(lists.find).toHaveBeenCalledWith({ ownerId: 'alice', visibility: 'public' });
+
+  it('requires deliberate publication and a subject bound record in public owner discovery', async () => {
+    const q = query([
+      publicList,
+      legacyList,
+      { ...publicList, visibility: 'unlisted' },
+      { ...publicList, ownerSubject: '', publicationConfirmed: true },
+      { ...publicList, publicationConfirmed: false },
+    ]);
+    lists.find.mockReturnValue(q);
+    expect(await service.findPublicByOwner('alice')).toEqual([summary]);
+    expect(lists.find).toHaveBeenCalledWith({
+      ownerUsername: 'alice',
+      visibility: 'public',
+      publicationConfirmed: true,
+      ownerSubject: { $type: 'string', $regex: /\S/ },
+      mutationLock: { $exists: false },
+    });
     expect(q.sort).toHaveBeenCalledWith({ updatedAt: -1 });
   });
-  it('does not query public lists for an empty owner', async () => {
+
+  it('does not query when owner scope is empty', async () => {
+    expect(await service.findByOwner(' ')).toEqual([]);
     expect(await service.findPublicByOwner('')).toEqual([]);
     expect(lists.find).not.toHaveBeenCalled();
   });
-  it('escapes regex search input, filters to public lists and limits results', async () => {
-    const q = query([publicList]); lists.find.mockReturnValue(q);
-    expect(await service.searchPublicLists(' A.* ', 4)).toEqual([publicList]);
+
+  it('applies public provenance before searching and limiting escaped input', async () => {
+    const q = query([publicList, legacyList]);
+    lists.find.mockReturnValue(q);
+    expect(await service.searchPublicLists(' A.* ', 4)).toEqual([summary]);
     const filter = lists.find.mock.calls[0][0];
-    expect(filter.visibility).toBe('public');
+    expect(filter).toEqual(expect.objectContaining({ visibility: 'public', publicationConfirmed: true }));
     expect(filter.$or[0].name.test('A.*')).toBe(true);
     expect(filter.$or[0].name.test('Anything')).toBe(false);
+    expect(filter.$or[2].ownerUsername.test('A.*')).toBe(true);
     expect(q.limit).toHaveBeenCalledWith(4);
   });
+
   it('does not query for whitespace-only searches', async () => {
     expect(await service.searchPublicLists('   ')).toEqual([]);
     expect(lists.find).not.toHaveBeenCalled();
   });
-  it('does not add items to a nonexistent list', async () => {
-    lists.findById.mockResolvedValue(null);
-    expect(await service.addItem('l1', 'alice', { bookId: 'b1' })).toBeNull();
+
+  it.each([
+    [undefined, 'private'],
+    [bob, 'private'],
+    [bob, 'unlisted'],
+  ] as const)('denies child reads to %s on a %s parent', async (subject, visibility) => {
+    lists.findOne.mockReturnValue(query({ ...publicList, visibility }));
+    expect(await service.listItems(listId, subject)).toBeNull();
+    expect(items.find).not.toHaveBeenCalled();
+  });
+
+  it('denies child reads for a missing or unresolved legacy parent', async () => {
+    lists.findOne.mockReturnValueOnce(query(null)).mockReturnValueOnce(query(legacyList));
+    expect(await service.listItems(listId, alice)).toBeNull();
+    expect(await service.listItems(listId, 'alice')).toBeNull();
+    expect(items.find).not.toHaveBeenCalled();
+  });
+
+  it.each(['public', 'private', 'unlisted'] as const)('returns owner notes for an owned %s list', async (visibility) => {
+    lists.findOne.mockReturnValue(query({ ...publicList, visibility }));
+    items.find.mockReturnValue(query([item]));
+    expect(await service.listItems(listId.toUpperCase(), alice)).toEqual([
+      { bookId: 'book1', position: 0, notes: 'Owner only' },
+    ]);
+    expect(lists.findOne).toHaveBeenNthCalledWith(1, {
+      _id: listId.toUpperCase(), mutationLock: { $exists: false },
+    });
+    expect(items.find).toHaveBeenCalledWith({ booklistId: listId });
+  });
+
+  it('excludes notes, ids and actor information in the public item projection', async () => {
+    lists.findOne.mockReturnValue(query(publicList));
+    items.find.mockReturnValue(query([item]));
+    expect(await service.listItems(listId)).toEqual([{ bookId: 'book1', position: 0 }]);
+    expect(await service.listItems(listId, bob)).toEqual([{ bookId: 'book1', position: 0 }]);
+  });
+
+  it('conceals items when the parent becomes unavailable during the read', async () => {
+    lists.findOne.mockReturnValueOnce(query(publicList)).mockReturnValueOnce(query(null));
+    items.find.mockReturnValue(query([item]));
+    expect(await service.listItems(listId, alice)).toBeNull();
+  });
+
+  it('rejects malformed parent ids before any persistence call', async () => {
+    expect(await service.listItems('not-an-id', alice)).toBeNull();
+    expect(await service.addItem('not-an-id', alice, { bookId: 'book1' })).toBeNull();
+    expect(await service.deleteList('not-an-id', alice)).toBe(false);
+    expect(lists.findOne).not.toHaveBeenCalled();
+    expect(lists.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(items.find).not.toHaveBeenCalled();
+  });
+
+  it('performs no writes when the ownership-qualified reservation matches nothing', async () => {
+    expect(await service.addItem(listId, bob, { bookId: 'book1' })).toBeNull();
+    expect(await service.deleteList(listId, bob)).toBe(false);
+    expect(lists.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: listId, ownerSubject: { ...owned, $eq: bob }, mutationLock: { $exists: false } },
+      { $set: { mutationLock: expect.any(String) } },
+      { new: true, timestamps: false },
+    );
     expect(items.create).not.toHaveBeenCalled();
+    expect(items.deleteMany).not.toHaveBeenCalled();
+    expect(lists.updateOne).not.toHaveBeenCalled();
+    expect(lists.deleteOne).not.toHaveBeenCalled();
+  });
+
+  it('inserts with canonical parent and subject and atomically increments and releases', async () => {
+    lists.findOneAndUpdate.mockReturnValue(query(publicList));
+    lists.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+    items.create.mockResolvedValue(item);
+    const payload = { bookId: 'book1', notes: 'Owner only', addedBySubject: bob };
+    expect(await service.addItem(listId.toUpperCase(), alice, payload)).toEqual({
+      bookId: 'book1', position: 0, notes: 'Owner only',
+    });
+    const mutationLock = lists.findOneAndUpdate.mock.calls[0][1].$set.mutationLock;
+    expect(items.create).toHaveBeenCalledWith({
+      booklistId: listId, bookId: 'book1', addedBySubject: alice, position: 0, notes: 'Owner only',
+    });
+    expect(lists.updateOne).toHaveBeenCalledWith(
+      { _id: listId, ownerSubject: owned, mutationLock },
+      { $inc: { totalItems: 1 }, $unset: { mutationLock: 1 } },
+    );
+  });
+
+  it('deletes children and then the locked, owner-qualified parent', async () => {
+    lists.findOneAndUpdate.mockReturnValue(query(publicList));
+    items.deleteMany.mockReturnValue(query({ acknowledged: true }));
+    lists.deleteOne.mockReturnValue(query({ deletedCount: 1 }));
+    expect(await service.deleteList(listId, alice)).toBe(true);
+    const mutationLock = lists.findOneAndUpdate.mock.calls[0][1].$set.mutationLock;
+    expect(items.deleteMany).toHaveBeenCalledWith({ booklistId: listId });
+    expect(lists.deleteOne).toHaveBeenCalledWith({ _id: listId, ownerSubject: owned, mutationLock });
+    expect(items.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(lists.deleteOne.mock.invocationCallOrder[0]);
+  });
+
+  it('leaves the reservation in place if insertion or counter update fails', async () => {
+    lists.findOneAndUpdate.mockReturnValue(query(publicList));
+    items.create.mockRejectedValueOnce(new Error('Uncertain insertion outcome'));
+    await expect(service.addItem(listId, alice, { bookId: 'book1' })).rejects.toThrow('Uncertain insertion outcome');
+    expect(lists.updateOne).not.toHaveBeenCalled();
+
+    items.create.mockResolvedValue(item);
+    lists.updateOne.mockReturnValue(query({ matchedCount: 0 }));
+    await expect(service.addItem(listId, alice, { bookId: 'book1' })).rejects.toThrow('Booklist update could not be completed');
+    expect(lists.updateOne).toHaveBeenCalledTimes(1);
+    expect(items.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('does not remove the parent after an unacknowledged child deletion', async () => {
+    lists.findOneAndUpdate.mockReturnValue(query(publicList));
+    items.deleteMany.mockReturnValue(query({ acknowledged: false }));
+    await expect(service.deleteList(listId, alice)).rejects.toThrow('Booklist deletion could not be completed');
+    expect(lists.deleteOne).not.toHaveBeenCalled();
     expect(lists.updateOne).not.toHaveBeenCalled();
   });
-  it('adds an item for the owner and updates the item count', async () => {
-    lists.findById.mockResolvedValue({ ...publicList, _id: { toString: () => 'l1' } });
-    friends.listFollowers.mockResolvedValue(['bob']);
-    const row = { booklistId: 'l1', bookId: 'b1', addedById: 'alice', position: 0 };
-    items.create.mockResolvedValue(row);
-    expect(await service.addItem('l1', 'alice', { bookId: 'b1' })).toEqual(row);
-    expect(items.create).toHaveBeenCalledWith(expect.objectContaining(row));
-    expect(lists.updateOne).toHaveBeenCalledWith({ _id: 'l1' }, { $inc: { totalItems: 1 } });
-    expect(queue.publishBooklistUpdated).toHaveBeenCalledWith(expect.objectContaining({ action: 'item_added', booklistId: 'l1', targetUser: 'bob' }));
+
+  it('does not report success when the guarded parent deletion matches nothing', async () => {
+    lists.findOneAndUpdate.mockReturnValue(query(publicList));
+    items.deleteMany.mockReturnValue(query({ acknowledged: true }));
+    lists.deleteOne.mockReturnValue(query({ deletedCount: 0 }));
+    await expect(service.deleteList(listId, alice)).rejects.toThrow('Booklist deletion could not be completed');
   });
-  it('does not delete a list belonging to another user', async () => {
-    lists.findById.mockResolvedValue(publicList);
-    expect(await service.deleteList('l1', 'bob')).toBe(false);
+
+  it('rejects concurrent deletion while a write holds the reservation', async () => {
+    lists.findOneAndUpdate.mockReturnValueOnce(query(publicList)).mockReturnValueOnce(query(null));
+    lists.findOne.mockReturnValue(query({ ...publicList, mutationLock: 'in-use' }));
+    let finishInsertion!: (item: unknown) => void;
+    items.create.mockReturnValue(new Promise((resolve) => { finishInsertion = resolve; }));
+    lists.updateOne.mockReturnValue(query({ matchedCount: 1 }));
+
+    const insertion = service.addItem(listId, alice, { bookId: 'book1' });
+    await expect(service.deleteList(listId, alice)).rejects.toThrow('Booklist mutation already in progress');
     expect(items.deleteMany).not.toHaveBeenCalled();
     expect(lists.deleteOne).not.toHaveBeenCalled();
+
+    finishInsertion(item);
+    await expect(insertion).resolves.toEqual({ bookId: 'book1', position: 0, notes: 'Owner only' });
   });
-  it('does not delete a missing list', async () => {
-    lists.findById.mockResolvedValue(null);
-    expect(await service.deleteList('l1', 'alice')).toBe(false);
-    expect(lists.deleteOne).not.toHaveBeenCalled();
-  });
-  it('deletes the owner\'s list and its items', async () => {
-    lists.findById.mockResolvedValue(publicList);
-    expect(await service.deleteList('l1', 'alice')).toBe(true);
-    expect(items.deleteMany).toHaveBeenCalledWith({ booklistId: 'l1' });
-    expect(lists.deleteOne).toHaveBeenCalledWith({ _id: 'l1' });
-  });
-  it.todo('reject item additions by a non-owner after the ownership fix');
-  it.todo('enforce private-list access after the read authorization fix');
 });

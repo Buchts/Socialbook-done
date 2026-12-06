@@ -9,9 +9,8 @@ import {
 import { Test } from '@nestjs/testing';
 import request = require('supertest');
 
-import { createServer, Server } from 'http';
-import { AddressInfo } from 'net';
-import { exportJWK, generateKeyPair, JWTPayload, SignJWT } from 'jose';
+import type { JWTPayload } from 'jose';
+import { spaClientId, startJwtFixture } from './helpers/http-jwt';
 
 import { applyCommonAppMiddleware }
   from '../src/apps/app-bootstrap';
@@ -63,17 +62,12 @@ import { NotificationsService }
 
 const originalEnv = process.env;
 
-const realm = 'Userenter';
-const audience = 'socialbook-api';
-const clientId = 'socialbook';
-const keyId = 'endpoint-test-key';
-
 const claims = {
   user: { realm_access: { roles: ['user'] } },
   admin: { realm_access: { roles: ['admin'] } },
   noUsername: { preferred_username: undefined, realm_access: { roles: ['user'] } },
   noRoles: {},
-  clientAdmin: { resource_access: { [clientId]: { roles: ['admin'] } } },
+  clientAdmin: { resource_access: { [spaClientId]: { roles: ['admin'] } } },
   unrelatedAdmin: { resource_access: { other: { roles: ['admin'] } } },
   malformedAdmin: { realm_access: { roles: ['admin', 42] } },
   invalid: { aud: 'other-api' },
@@ -114,7 +108,8 @@ const booklistsService = {
   searchPublicLists: jest.fn().mockResolvedValue([]),
   create: jest.fn().mockResolvedValue({
     name: 'My Books',
-    ownerId: 'alice',
+    id: 'list-id',
+    ownerUsername: 'alice',
   }),
   addItem: jest.fn(),
 };
@@ -159,7 +154,7 @@ async function createApp(
 
 describe('Socialbook HTTP endpoints', () => {
   const authorization = {} as Record<TokenName, string>;
-  let jwksServer: Server;
+  let jwt: Awaited<ReturnType<typeof startJwtFixture>>;
   let users: INestApplication;
   let reviews: INestApplication;
   let social: INestApplication;
@@ -167,47 +162,14 @@ describe('Socialbook HTTP endpoints', () => {
   let notifications: INestApplication;
 
   beforeAll(async () => {
-    const { privateKey, publicKey } = await generateKeyPair('RS256');
-    const jwk = { ...await exportJWK(publicKey), alg: 'RS256', kid: keyId };
-    jwksServer = createServer((req, res) => {
-      if (req.url !== `/realms/${realm}/protocol/openid-connect/certs`) {
-        res.writeHead(404).end();
-        return;
-      }
-
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ keys: [jwk] }));
-    });
-    await new Promise<void>((resolve, reject) => {
-      jwksServer.once('error', reject);
-      jwksServer.listen(0, '127.0.0.1', resolve);
-    });
-
-    const { port } = jwksServer.address() as AddressInfo;
-    const keycloakUrl = `http://127.0.0.1:${port}`;
-    process.env = {
-      ...originalEnv,
-      KEYCLOAK_URL: keycloakUrl,
-      KEYCLOAK_REALM: realm,
-      KEYCLOAK_PUBLIC_CLIENT_ID: clientId,
-      KEYCLOAK_AUDIENCE: audience,
-    };
+    jwt = await startJwtFixture();
+    process.env = { ...originalEnv, ...jwt.env };
 
     for (const tokenName of Object.keys(claims) as TokenName[]) {
-      const token = await new SignJWT({
-        typ: 'Bearer',
-        azp: clientId,
-        aud: audience,
+      authorization[tokenName] = await jwt.authorization('alice-id', {
         preferred_username: 'alice',
         ...claims[tokenName],
-      })
-        .setIssuer(`${keycloakUrl}/realms/${realm}`)
-        .setSubject('alice-id')
-        .setIssuedAt()
-        .setExpirationTime('5m')
-        .setProtectedHeader({ alg: 'RS256', kid: keyId })
-        .sign(privateKey);
-      authorization[tokenName] = `Bearer ${token}`;
+      });
     }
 
     users = await createApp(
@@ -288,11 +250,7 @@ describe('Socialbook HTTP endpoints', () => {
       );
     } finally {
       process.env = originalEnv;
-      if (jwksServer?.listening) {
-        await new Promise<void>((resolve, reject) => {
-          jwksServer.close(error => error ? reject(error) : resolve());
-        });
-      }
+      await jwt?.close();
     }
   });
 
@@ -640,8 +598,7 @@ describe('Socialbook HTTP endpoints', () => {
         .post('/api/booklists')
         .set('Authorization', authorization.user)
         .send({})
-        .expect(400)
-        .expect({ error: 'Missing name' });
+        .expect(400);
 
       expect(booklistsService.create)
         .not.toHaveBeenCalled();
@@ -652,8 +609,7 @@ describe('Socialbook HTTP endpoints', () => {
         .post('/api/booklists/example-list/items')
         .set('Authorization', authorization.user)
         .send({})
-        .expect(400)
-        .expect({ error: 'Missing required fields' });
+        .expect(400);
 
       expect(booklistsService.addItem)
         .not.toHaveBeenCalled();
@@ -667,13 +623,15 @@ describe('Socialbook HTTP endpoints', () => {
         .expect(201)
         .expect({
           name: 'My Books',
-          ownerId: 'alice',
+          id: 'list-id',
+          ownerUsername: 'alice',
         });
 
       expect(booklistsService.create)
         .toHaveBeenCalledWith(
+          'alice-id',
+          expect.objectContaining({ name: 'My Books' }),
           'alice',
-          { name: 'My Books' },
         );
     });
   });

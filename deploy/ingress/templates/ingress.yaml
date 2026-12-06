@@ -175,6 +175,13 @@ spec:
                 name: {{ .Values.services.booklists }}
                 port:
                   number: {{ .Values.ports.api }}
+          - path: /api/me/booklists
+            pathType: Exact
+            backend:
+              service:
+                name: {{ .Values.services.booklists }}
+                port:
+                  number: {{ .Values.ports.api }}
           - path: /api/booklists/health
             pathType: Prefix
             backend:

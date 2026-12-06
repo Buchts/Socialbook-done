@@ -11,8 +11,11 @@ export class BooklistItem {
   @Prop({ required: true })
   bookId!: string;
 
-  @Prop({ required: true })
-  addedById!: string;
+  @Prop()
+  addedById?: string;
+
+  @Prop({ type: String, required: true, immutable: true })
+  addedBySubject?: string;
 
   @Prop({ default: 0 })
   position?: number;

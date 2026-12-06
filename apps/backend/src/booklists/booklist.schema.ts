@@ -5,8 +5,14 @@ export type BooklistDocument = HydratedDocument<Booklist>;
 
 @Schema({ timestamps: true })
 export class Booklist {
-  @Prop({ required: true })
-  ownerId!: string;
+  @Prop()
+  ownerId?: string;
+
+  @Prop({ type: String, required: true, immutable: true })
+  ownerSubject?: string;
+
+  @Prop()
+  ownerUsername?: string;
 
   @Prop({ required: true })
   name!: string;
@@ -14,15 +20,22 @@ export class Booklist {
   @Prop()
   description?: string;
 
-  @Prop({ default: 'public', enum: ['public', 'private', 'unlisted'] })
+  @Prop({ default: 'private', enum: ['public', 'private', 'unlisted'] })
   visibility?: 'public' | 'private' | 'unlisted';
+
+  @Prop({ default: false })
+  publicationConfirmed?: boolean;
 
   @Prop()
   coverUrl?: string;
 
   @Prop({ default: 0 })
   totalItems?: number;
+
+  @Prop()
+  mutationLock?: string;
 }
 
 export const BooklistSchema = SchemaFactory.createForClass(Booklist);
-BooklistSchema.index({ ownerId: 1, updatedAt: -1 });
+BooklistSchema.index({ ownerSubject: 1, updatedAt: -1 });
+BooklistSchema.index({ ownerUsername: 1, visibility: 1, publicationConfirmed: 1, updatedAt: -1 });
