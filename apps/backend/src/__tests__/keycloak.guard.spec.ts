@@ -79,7 +79,7 @@ describe('KeycloakAuthGuard', () => {
 
   it('verifies issuer and audience, fetching keys over the backchannel', async () => {
     process.env.KEYCLOAK_BACKCHANNEL_URL = 'http://keycloak:8080';
-    const payload = { sub: 'user-1', typ: 'Bearer', preferred_username: 'mila' };
+    const payload = { sub: 'user-1', typ: 'Bearer', preferred_username: 'mila', exp: 2_000_000_000 };
     (jwtVerify as jest.Mock).mockResolvedValue({ payload });
     const guard = new KeycloakAuthGuard();
     const context = makeContext({ authorization: 'Bearer good.token' });
@@ -89,6 +89,8 @@ describe('KeycloakAuthGuard', () => {
     expect(jwtVerify).toHaveBeenCalledWith('good.token', 'jwks', {
       issuer: 'https://keycloak.local/realms/socialbook',
       audience: 'socialbook',
+      algorithms: ['RS256'],
+      requiredClaims: ['exp', 'sub'],
     });
     expect((createRemoteJWKSet as jest.Mock).mock.calls[0][0].toString()).toBe(
       'http://keycloak:8080/realms/socialbook/protocol/openid-connect/certs',

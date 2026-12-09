@@ -69,12 +69,14 @@ describe('HTTP failures across the five APIs', () => {
       .setProtectedHeader({ alg: 'RS256', kid: 'sample' })
       .setIssuer(issuerRoot + '/realms/socialbook')
       .setAudience('socialbook')
+      .setSubject('test-reader-001')
       .setExpirationTime('5m')
       .sign(privateKey);
     token = await new SignJWT({ typ: 'Bearer', preferred_username: 'reader', realm_access: { roles: ['reader'] } })
       .setProtectedHeader({ alg: 'RS256', kid: 'sample' })
       .setIssuer(issuerRoot + '/realms/socialbook')
       .setAudience('socialbook')
+      .setSubject('test-reader-001')
       .setExpirationTime('5m')
       .sign(privateKey);
 
